@@ -1,0 +1,41 @@
+plugins { id 'com.android.application' version '9.1.1' }
+
+def nativeRoot = file('../../build/quest')
+def updateRepo = providers.gradleProperty('questUpdateRepo').getOrElse('zobnin/mafia-vr')
+if (!(updateRepo ==~ /[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+/)) {
+    throw new GradleException('questUpdateRepo must be a GitHub owner/repository')
+}
+android {
+    namespace 'io.github.thefamilia.quest'
+    compileSdk 36
+    ndkVersion '29.0.14206865'
+    buildFeatures { buildConfig true }
+    defaultConfig {
+        minSdk 33
+        targetSdk 34
+        versionCode 1
+        versionName '0.1.0'
+        buildConfigField 'String', 'UPDATE_REPO', '"' + updateRepo + '"'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    packaging.jniLibs.useLegacyPackaging = true // SDL opens libmain.so by filesystem path.
+    sourceSets.main {
+        java.srcDir new File(nativeRoot, 'deps/SDL/android-project/app/src/main/java')
+        jniLibs.srcDir new File(nativeRoot, 'jni')
+        assets.srcDir new File(nativeRoot, 'assets')
+    }
+}
+
+tasks.named('preBuild') {
+    doFirst {
+        if (!new File(nativeRoot, 'jni/arm64-v8a/libmain.so').isFile() ||
+                !new File(nativeRoot, 'assets/modules.json').isFile()) {
+            throw new GradleException("Build the native libraries with quest/build-native.sh first.")
+        }
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20250517'
+}

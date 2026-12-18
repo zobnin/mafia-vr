@@ -1,0 +1,407 @@
+# Mafia VR on Quest 2 and Quest 3
+
+Experimental standalone Android ARM64 build. The game runs locally on the
+headset. Build with your installed copy of Mafia 1.2. Keep the APK private
+because it contains code translated from your binaries. No game files are
+downloaded by these scripts.
+
+## Build
+
+Use Linux, Python 3.11+ with `pefile` and `capstone`, a JDK compatible with
+the Gradle wrapper, the Android SDK (platform 36, CMake 3.22.1, NDK
+29.0.14206865 and platform-tools), Make, curl, unzip and tar.
+Set `ANDROID_HOME` if the SDK is outside `~/Android/Sdk`. The build uses
+[PCRecomp](https://github.com/sp00nznet/pcrecomp) for translation. The first
+Quest build used revision `a23ba8b9f765946714590b475222050608df9bfa`.
+
+From the repository root, point `game` at the folder containing the actual
+Game.exe, LS3DF.dll, IJoy.dll, rw_data.dll, archives and sounds. A Steam
+installation can have a second Mafia directory inside the first.
+
+```sh
+game="$HOME/.local/share/Steam/steamapps/common/Mafia/Mafia"
+export PCRECOMP=/path/to/pcrecomp
+quest/prepare.sh
+python3 -P tools/translate.py "$game" --out build/quest/gen
+python3 quest/compact.py
+quest/build-native.sh
+(cd quest && ./gradlew :app:assembleDebug)
+```
+
+The translation and compilation steps can take several minutes. The optional
+`compact.py` step shares identical translated function bodies within each
+compilation unit. The build uses five compile jobs by default. Set `JOBS` to
+adjust memory usage. For runtime-only changes, repeat the last two commands.
+Gradle packages the native libraries already installed under `build/quest/jni`.
+
+If you generated the translation before the sprite or umbrella hooks were added, run
+`python3 -P tools/native_hooks.py build/quest/gen` once before rebuilding
+the native libraries. Fresh translations include the hooks automatically.
+
+The camera and control hooks depend on the [1.2 layouts](../docs/BUILDING.md).
+The Steam Game.exe used for development has SHA-256
+`303eb95ee2de3433511ce0cb518921dcb96b62b0f64ebfcc436723ff5083f298`.
+Use the same modules at build time and on the device.
+
+## Install and launch
+
+Install the APK on the headset and open **Mafia VR** under Unknown
+Sources. The first launch opens a 2D panel on Quest. Existing installations
+made with `install.sh` are detected automatically.
+
+1. Copy the installed Steam **Mafia** folder or a ZIP of that folder to
+   **Download** on the headset. Either the outer `Mafia` folder or its inner
+   `Mafia` folder works. Keep the archives, movies, DLLs and `sounds` together.
+2. Select **Choose ZIP** or **Choose folder**. Grant access to that item.
+   Allow about 3 GB of free space in addition to the source copy. A single
+   ZIP avoids opening thousands of individual files through Android.
+3. Wait for the import to finish, then select **Play in VR**. You can now
+   delete the source copy from the headset.
+
+If the system file picker is missing, launch the app once, then copy the
+folder or ZIP over USB into
+`Android/media/io.github.thefamilia.quest/Import/` on the headset. Reopen
+the app and select the copy listed under **From headset**. An item in this
+folder keeps the panel available for reinstalling. Empty it to go straight
+to VR on future launches.
+
+The importer targets the original Steam 1.2 files. It checks the translated
+modules against the APK's `modules.json`, verifies the archives and videos
+against [the Steam checksums](app/src/main/assets/steam.json), and checks
+the audio headers and file counts. Disc images and store setup programs
+are unsupported. The import uses a temporary directory and only replaces
+`data/` after verification. The next launch recovers an interrupted swap.
+
+Developers can also select a headset from `adb devices -l` and use the
+existing shortcut. Omit the second argument to update just the APK.
+
+```sh
+quest/install.sh "$serial" "$game"
+adb -s "$serial" shell am start -n io.github.thefamilia.quest/.InstallerActivity
+```
+
+The directory
+`/sdcard/Android/data/io.github.thefamilia.quest/files/` holds the game in
+`data/`, saves and settings in `userdata/`, and the latest run's
+`familia.log`. Back up `userdata/` before uninstalling or clearing app data.
+
+## APK updates
+
+On a cold start the panel checks the latest stable GitHub release for up
+to 2.5 seconds. Offline launches continue automatically. Choose **Download
+and install**, **Later** or **Skip this version**. Android asks for
+confirmation before replacing the app. Updates leave game data, profiles
+and settings in place. Starting the immersive activity directly uses the
+same check. Resuming a game or running a scripted debug test skips it.
+
+The default feed is `zobnin/mafia-vr`. Set `-PquestUpdateRepo=owner/repository`
+at build time to use another public GitHub repository. The feed expects
+a tag `vX.Y.Z` and an asset named `TheFamilia-Quest-vX.Y.Z-arm64-v8a.apk`.
+The download must match the asset size and GitHub SHA-256 digest, or the
+matching `.apk.sha256` file if the digest is absent. The APK must have the
+same package and signing certificate, a higher `versionCode`, and a
+`versionName` of `X.Y.Z`. A missing release or an unreachable feed has no
+effect on the local installation. No APK or game files are uploaded.
+
+Run `:app:testDebugUnitTest` from the Quest Gradle project for offline
+import, recovery, release selection and download integrity tests.
+
+## Controls and rendering
+
+Use the left stick to navigate, A to accept and B to go back. An amber
+outline replaces the underline on the selected control and also highlights
+video and audio sliders. On first
+launch, move the cursor onto **OK** with the right stick and click the
+right trigger to accept the default profile name. Press **A** on the right
+controller to skip a cutscene. A tap during the opening fade is queued
+until the scene accepts it. Release A between scenes. The left Menu
+button pauses the game. Touch emulates a gamepad
+with the following defaults.
+
+| Touch input | On foot | In a car |
+|---|---|---|
+| Left stick | Move relative to your view, tilt for speed | Steer progressively |
+| Right stick left / right | Snap turn 45° in first person, smooth turn in third person | No camera movement |
+| Right stick up / down | Next / previous weapon | Unassigned |
+| Right Touch pose | Aim, swing a melee weapon or punch with brass knuckles in first person | Unused |
+| Right / left trigger | Fire / unused in first person | Accelerate / brake or reverse |
+| B | Reload | Toggle speed limiter |
+| A | Climb an obstacle or jump | Handbrake |
+| X | Tap to open / close map | Tap to open / close map |
+| Y | Interact, enter car | Stop engine, then exit |
+| Left / right grip | Inventory / crouch | Look left / right, hold both to look back |
+| Click left stick | Toggle run | Horn |
+| Click right stick | Switch between first and third person | Cycle camera |
+| Press and hold right stick (R3) | Objectives | Same as a click |
+| Hold X, move right stick left / right | Unassigned | Shift down / up |
+| Hold X, move right stick up / down | Holster / drop | Down toggles manual gears |
+
+Tap X on the left controller to show or hide the map on foot or in a car.
+Using X with the right stick leaves the map as it was.
+
+In either walking view, face a low obstacle and press A to climb onto it.
+The game uses its original movement and animation rules in both views.
+
+To leave a car, come to a stop and release the accelerator. Press Y on the
+left controller to switch off the engine, then press Y again to get out.
+If the engine is already off, one press is enough. Click both sticks
+together to recenter and toggle between the virtual screen and stereo.
+
+The stereo HUD plane sits about 12° below eye level, inside the field of
+view shared by both eyes. On foot and in every exterior camera the HUD
+keeps its original layout. Switching out of the cockpit returns the radar
+and compass to the upper left, the mission stopwatch to the upper right,
+the driver status to the lower left and the gauges to the lower right.
+The radar, compass and stopwatch sit 8% of the HUD width closer to the centre.
+
+In the cockpit the radar and compass sit to the left of the steering wheel.
+The speedometer, fuel gauge, gear indicator, stopwatch, driver status and
+frame counter sit on the right. Crew health bars and numbers stay
+together below the gauges. Their placement follows the car and uses
+the steering column and driver's seat as reference points. Turning or
+leaning changes the viewing angle. Directions, messages, subtitles and
+menus stay on the HUD plane. The counter reports game frames once per
+second. A stereo pair counts as one frame.
+
+The radar shows nearby vehicles in their original colours. Wider markers
+make them easier to see at headset resolution.
+
+In Fair Play the track edges and the other cars share the radar in both
+cockpit and exterior views. The Miller carries the radar and gauges on
+opposite sides of the wheel. The rival's Bugatti fits both clusters inside
+the rim. The damage bar sits below the radar. Race time, lap times,
+position and lap count stay together on the upper-right HUD.
+
+In-engine cutscenes omit the cinema bars and fade across the entire view
+while titles and subtitles stay on the HUD plane. Local lamp glows follow
+their scene nodes with per-eye depth during gameplay and cutscenes.
+Sun flares fade to transparent at their circular edges so the square
+corners of the original textures no longer brighten the scene.
+The virtual screen and prerecorded videos keep their original framing.
+
+The hanging chains at Salieri's, on the crane and at the factory entrance
+stay upright when you lean or turn your head. Lamp housings behave the same
+way. These flat objects turn horizontally as your character walks around
+them so they remain visible from either side. Lamp glows still face the viewer.
+
+Foam and boat wakes lie on the water surface. Wave crests stay upright
+so they rise above the water. In the hotel bathroom cutscene, the foam
+follows the scripted camera and stays in place as you move your head.
+Fountains and spray keep their original behaviour.
+
+In the celebration after the Fair Play race, the bar stools at Salieri's
+used to flicker because the room and the cutscene each supplied a copy
+with different lighting. When both copies occupy the same spot, the
+renderer draws only the cutscene stool.
+
+When Vincenzo brings the sawn-off shotgun to the counter at Salieri's,
+he can slide past his mark and get stuck by the wall. If that happens,
+he moves back along the counter so the dialogue can continue. The game
+still handles the turn, the handoff and the return of player control.
+
+In stereo, a fixed exterior view shows Tommy getting in and out of a car,
+picking a lock, changing seats or climbing out of a wreck. The same view
+shows Tommy pulling a driver or passenger out, or someone pulling Tommy
+out. Head tracking remains active throughout. A short fade returns you to
+the cockpit or your selected walking view once the animation finishes.
+For flat steering wheels the cockpit renderer reads the cutscene
+props and their textures from the installed game. The taxi uses `volant`,
+the Blackhawk uses `FMVvolant` and the Cadillac roadster uses `FMVvolant2`.
+Other cars use a similar style based on the vehicle family. Each prop
+follows the animated wheel and keeps the car's steering column and
+driver's hands. Other views and unrecognised meshes keep the stock model.
+
+Click the right stick once for the second chase view. Further clicks
+cycle through the remaining stock views and back to the cabin. Grips let
+you glance left and right. Hold both to look back through the rear window.
+Release one to look to the other side, or both to face forward again.
+Turning your head never steers the vehicle.
+Steering, accelerator and brake use smoothed analog input. Small steering
+corrections are gentler around centre. In first person, glass keeps 50% of
+its original opacity in open cars, including the Lassiter V16 Charon hearse.
+Enclosed cabins keep 12%. Convertibles follow the position of the roof.
+The renderer follows the car's marked glass panels and also checks for
+unmarked glass near the driver's seat.
+Exterior views retain normal glass.
+
+When a pedestrian drops an open umbrella, it tips onto its handle and
+canopy rim. The game uses the umbrella's shape for ground contact and
+keeps the original animation while the pedestrian carries it.
+
+On foot in stereo, click the right stick to switch between first and third
+person. Hold the click for at least 0.35 seconds to see objectives. The
+walking view starts in first person and is independent of the driving view.
+In both views, flick the right stick up or down once to cycle weapons.
+Return the stick to centre before the next selection. The left stick
+controls direction and speed. In first person the camera lowers when
+crouching and only the equipped weapon is visible. The renderer hides the
+entire player model and draws the held item separately at the right
+controller pose, using the scene's depth and lighting. The external
+camera's character fade does not affect the held item in first person.
+Third person restores the full player model and the game's exterior
+camera with head tracking.
+
+In **09-05 A Trip to the Country – Return Journey**, Tommy fires from
+the truck bed while Paulie drives. Press the right trigger to shoot and
+B to reload. In stereo, click the right stick to switch views. Aim with
+the right controller in first person or use both axes of the right stick
+in third person. The first-person view faces the tailgate as the truck
+turns. Turning your head lets you look around without moving the gun.
+
+In first person with brass knuckles equipped, a short, quick forward
+motion of the right controller triggers one punch. Turning your wrist or
+bringing your hand back does not trigger another punch. Alternatively,
+press the right trigger to raise the knuckles and release it to punch.
+Each punch uses the game's original animation for that step in the combo
+and returns to the controller's current position.
+When you punch by moving your hand, they follow the controller directly.
+
+In first person, swing the right controller to attack with a bat, crowbar,
+knife, broken bottle or another item in those melee classes. The item
+follows the controller directly. A swing needs at least 12.5 cm of hand
+travel within 85 ms. The game checks for a speed of at least 3.34 m/s
+along the swing, allowing for partial frames at the start and end.
+Rotating the wrist in place or moving the hand slowly does not trigger
+an attack. For both punches and swings, you
+can start the next gesture as the previous attack ends. The game keeps
+one follow-up for up to 200 ms.
+
+Tap the right trigger to play the equipped item's original melee animation,
+including while walking. With a bat you can also hold and release the trigger
+for a full windup. The renderer shifts the arc to keep the grip in view
+and blends back to the controller at the end of the swing.
+The game still determines contact, timing and reach.
+
+For a Molotov cocktail, hold the right
+trigger for more than 0.4 seconds and release. A shorter press cancels
+the windup. Only the bottle is visible during this animation. The game
+controls the release and flight.
+
+Point the right Touch controller to aim independently of your gaze. In
+first person the HUD crosshair marks the first surface or moving target
+along the barrel. Each eye sees the same point at the target's depth.
+The flash and smoke start at the tracked muzzle, including when firing
+from the moving truck. The smoke then drifts independently of the weapon.
+If the path is clear, the marker sits at the weapon's maximum range.
+The compact crosshair stays level with the horizon as you tilt your head
+or roll your wrist. Its size stays constant at different distances.
+The gap between its strokes follows the game's spread. The sight
+can move off-screen. Press the right trigger to fire. If tracking is
+unavailable, the held model stays in view at the lower right.
+The crosshair disappears and firing is suspended until
+tracking returns. The virtual screen retains the game's
+external camera and continuous right-stick look. On that screen click the
+right stick for objectives and hold A while moving it left or right to
+cycle weapons.
+
+New installs and the original Quest low preset start at maximum graphics quality.
+Changes made afterwards in Options → Audio & Video are kept.
+Stereo rendering compensates for the wider visibility angle when choosing
+object detail. Mipmapped world textures use trilinear filtering and up to
+8× anisotropy. The base colour uses a half-level bias towards sharper
+textures except on alpha-tested surfaces.
+
+In **Options → Audio & Video**, select a value with the left stick and
+press A to cycle through the choices. All three settings apply in the running
+game, including from the pause menu. They are stored in
+`userdata/quest-display.cfg`. The menu's Defaults button resets all three.
+
+* **VR Resolution** sets the size per eye. It starts at the physical panel
+  resolution of 1832 × 1920 on Quest 2 and 2064 × 2208 on Quest 3. Lower
+  choices include the OpenXR recommendation when smaller, 1440 × 1440 and
+  1280 × 1280. The game keeps the current size if allocation fails.
+* **Refresh Rate** starts at the system rate and lists the frequencies
+  reported by OpenXR. The headset may display repeated frames when the
+  game cannot reach the selected rate. The FPS counter shows game frames.
+* **Crosshair** starts on. Turning it off hides both the depth-aware VR
+  crosshair and the original HUD sight. Controller aiming stays active.
+
+Menus and videos use a 4:3 panel. In stereo mode the renderer targets a
+texture array with two layers. It adjusts the LS3D camera for
+visibility, renders both views with GLES multiview and restores the camera
+for simulation. The player tick and the visible equipped model use the
+right controller's OpenXR aim pose sampled at the headset's display time.
+During play OpenXR paces frames in place of the game's 16 ms minimum.
+
+For stereo world draws the game uploads the world-view transform and
+OpenXR supplies each eye's projection. Switching back to the virtual screen
+restores the game's projection. Face groups that share frequently rewritten
+24- or 32-byte vertices reuse one copy of the buffer (up to 128 KiB) in the
+GPU streaming ring. Unlocking the buffer, changing the stride or rotating the
+ring invalidates that copy. Draw order, texture filtering and shadows stay
+the same. The log reports streamed bytes under `[stream]` and the number of
+reused vertex ranges under `[gpu]`.
+
+## Developer checks
+
+```sh
+cc -std=c11 -Ibuild/quest/deps/loader/prefab/modules/headers/include \
+    quest/checks/view_math.c -lm -o build/quest/check-view
+build/quest/check-view
+cc -std=c11 $(pkg-config --cflags sdl2) quest/checks/controls.c -lm -o build/quest/check-controls
+build/quest/check-controls
+cc -std=c11 quest/checks/wheel.c -lm -o build/quest/check-wheel
+build/quest/check-wheel
+cc -std=c11 quest/checks/display.c -lm -o build/quest/check-display
+build/quest/check-display
+cc -std=c11 -O2 -fno-strict-aliasing -Ithird_party/pcrecomp/recomp32 -Ithird_party/pcrecomp/win32hle \
+    quest/checks/armory.c quest/native/armory.c -lm -o build/quest/check-armory
+build/quest/check-armory
+cc -std=c11 -O2 -fno-strict-aliasing -DFAMILIA_QUEST -Ithird_party/pcrecomp/recomp32 -Ithird_party/pcrecomp/win32hle \
+    quest/checks/umbrella.c runtime/native_umbrella.c -lm -o build/quest/check-umbrella
+build/quest/check-umbrella
+```
+
+A fresh debug launch accepts `--es test menu` to skip movies, `--es test park`
+to start Free Ride without driving, or `--es test ride` to also accelerate.
+Start from a stopped app with the first profile available. Tests use a copy
+of the registry and first profile under the app cache. The timed inputs
+assume the default menu order. During these runs, creating an empty file named
+`capture` beside `familia.log` requests a readback. Each captured layer is
+bottom-up RGBA8 in `left.rgba` or `right.rgba`. The panel only uses the left
+layer. The last `[xr]` images line in the log gives the width and height
+per layer. The capture lines identify the layers that were read back.
+Use `capture-shot` to capture the next shot in first person or from the
+truck. To check the muzzle flash in 09-05, set `hand -17 -7` after
+`level`, create `capture-shot` and send `rt`. Check that the flash touches
+the end of the barrel in both eyes.
+
+For an unattended stereo check when the headset rests face down, write
+`level` to a readable `control` file beside `familia.log` during a debug
+test. This holds the game camera forward for the test and retains the two
+OpenXR eye offsets and fields of view. Write `track` to restore tracking.
+In a test cockpit use `wheel taxi`, `wheel blackha` or `wheel cad_road` to
+preview a prop on the current car. `wheel auto` restores vehicle selection.
+The test also accepts `up`, `down`, `left`, `right`, `look`, `a`, `b`, `x`, `y`,
+`lt`, `rt`, `lb`, `rb`, `l3`, `r3`, `holdr3`, `stickup`, `stickdown`, `both`,
+`menu`, `map`, `a+left`, `a+right`, `a+up`, `a+down`, `x+up`, `x+down`
+and `move DX DY` for controller inputs and cursor movement.
+Use `turn 90` after `level` to test a rightward head turn, then `turn 0`
+to reset. `tilt 85` looks down toward the player’s feet and `tilt 0` resets
+pitch. Use `roll 25` to check the crosshair against a horizontal edge with
+the headset tilted, then `roll 0` to reset. `walk`, `drive`, `glance`,
+`rear` (both grips) and `duck` hold inputs longer, and
+`tap` presses the right trigger for two frames. The `[touch]` lines in
+the log show active gamepad action indices in hex.
+Use `axes X GAS BRAKE` in a car or `axes X Y 0` on foot to hold normalized
+inputs for 72 frames. `snap` holds the right stick left for 60 frames,
+and `look` flicks it right. After `level`, `hand YAW PITCH` sets the
+controller angles in degrees relative to the tracking origin. After
+`hand 0 0`, use `punch` to simulate a forward reach and return or `swing`
+to rotate the wrist in place. With a bat or knife, `series` simulates
+four 24 cm sweeps lasting 65 ms each, 780 ms apart. Use `series CM MS`
+to vary hand travel independently of the 38-degree wrist rotation.
+`series 12 30`, `series 24 75` and `swing` should all leave the trigger up.
+Check the `[touch] swing` lines and the
+corresponding trigger presses and releases. With brass knuckles equipped,
+only `punch` should produce a `[touch] punch` line and a trigger press. The `[fps]` lines
+show the equipped item class and the game's action. `lost`
+simulates controller loss. `track` restores live head and hand tracking.
+The `[axes]`, `[snap]` and `[ray]` entries record game input values, turn
+steps and the actual in-game shot vectors. For single projectiles,
+`[ray] queued` gives the segment length from the muzzle before moving
+objects are tested. `[sight]` reports the target depth from the controller,
+the muzzle offset and the weapon range. For a shot with a visible
+crosshair it also reports the centre and the projected shot's offset in
+pixels for each eye at that depth. Spread can move shots off centre.
+The app consumes the file once. An ordinary launch ignores these files.

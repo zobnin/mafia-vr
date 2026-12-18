@@ -1,0 +1,40 @@
+<resources>
+    <string name="brand" translatable="false">MAFIA  /  VR</string>
+    <string name="update_title">App update</string>
+    <string name="update_checking">Checking GitHub for updates…</string>
+    <string name="update_offer">Mafia VR %1$s is available (%2$s). Your game files, saves and settings will stay in place.</string>
+    <string name="update_now">Download and install</string>
+    <string name="update_later">Later</string>
+    <string name="update_skip">Skip this version</string>
+    <string name="update_continue">Continue</string>
+    <string name="update_downloading">Downloading Mafia VR %1$s · %2$d%%</string>
+    <string name="update_confirm">Confirm the update on your headset. If prompted, allow Mafia VR to install apps.</string>
+    <string name="update_failed">Could not update Mafia VR. Continue with the current version or install the latest APK from GitHub manually.</string>
+    <string name="title">Game installation</string>
+    <string name="instructions">Copy your Mafia 1.2 game folder from Steam to Downloads on Quest, then select it here. You can also use a ZIP of the folder.</string>
+    <string name="choose_file">Choose ZIP</string>
+    <string name="choose_folder">Choose folder</string>
+    <string name="inbox">From headset</string>
+    <string name="play">Play in VR</string>
+    <string name="cancel">Cancel import</string>
+    <string name="cancelling">Cancelling…</string>
+    <string name="ready">Ready to play · Mafia 1.2</string>
+    <string name="complete">Import complete. You can remove the source copy.</string>
+    <string name="space">%1$s free   ·   About %2$s needed for import</string>
+    <string name="progress">%1$s   ·   %2$d%%   ·   %3$s of %4$s</string>
+    <string name="scanning">Reading files…</string>
+    <string name="finishing">Finishing installation…</string>
+    <string name="usb">If the picker is unavailable, copy the folder or ZIP here over USB and reopen the app.\n%1$s</string>
+    <string name="replace">Replace game files?</string>
+    <string name="preserve">Your saves and settings will stay in place. The original folder or ZIP will be left untouched.</string>
+    <string name="install">Import</string>
+    <string name="cancelled">Import cancelled. No game files were replaced.</string>
+    <string name="busy">Close the game before replacing files.</string>
+    <string name="failed">Could not read or write the files. Check storage and select the source again.</string>
+    <string name="missing">Missing game files (%1$s). Choose the entire Mafia folder from Steam.</string>
+    <string name="wrong">%1$s is damaged or incompatible with this build. Check the game files in Steam.</string>
+    <string name="ambiguous">Multiple game folders or duplicate files. Choose one copy of the game.</string>
+    <string name="nospace">Free up space on the headset and try again.</string>
+    <string name="zip">Cannot read this ZIP. Select an unencrypted ZIP containing the installed game.</string>
+    <string name="no_picker">File picker unavailable. Copy the files to the USB folder below and reopen the app.</string>
+</resources>

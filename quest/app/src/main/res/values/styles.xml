@@ -1,0 +1,23 @@
+<resources>
+    <style name="ImportButton" parent="@android:style/Widget.Material.Button">
+        <item name="android:backgroundTint">#463E36</item>
+        <item name="android:textColor">#FFFFFF</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textSize">17sp</item>
+        <item name="android:minHeight">62dp</item>
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+    </style>
+    <style name="ImportButton.Primary">
+        <item name="android:backgroundTint">#EDBD77</item>
+        <item name="android:textColor">#221A12</item>
+    </style>
+    <style name="ImportText">
+        <item name="android:textSize">17sp</item>
+        <item name="android:textColor">#EEE6D8</item>
+        <item name="android:lineSpacingExtra">3dp</item>
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginBottom">10dp</item>
+    </style>
+</resources>

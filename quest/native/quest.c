@@ -1,0 +1,1819 @@
+/* SDL owns activity startup, input delivery, sound and the GLES context.
+ * Present advances OpenXR on that same thread, once per simulation frame. */
+#define XR_USE_PLATFORM_ANDROID
+#define XR_USE_GRAPHICS_API_OPENGL_ES
+#include <jni.h>
+#include <EGL/egl.h>
+#include <GLES3/gl3.h>
+#include <GLES2/gl2ext.h>
+#include <openxr/openxr_platform.h>
+#include <android/log.h>
+#include <SDL2/SDL.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/system_properties.h>
+#include "display.h"
+#include "input.h"
+#include "quest.h"
+#include "touch.h"
+#include "pov.h"
+#include "item_motion.h"
+#include "dashboard.h"
+
+static XrInstance instance;
+static XrSession session;
+static XrSessionState state;
+static XrSpace local, head;
+static XrSwapchain chain;
+static XrSwapchainImageOpenGLESKHR *images;
+static XrFrameState frame;
+static XrView views[2];
+static XrPosef anchor;
+static XrPosef tracked;
+static XrSpace rightAim;
+static XrPosef hand;
+static int handValid, handTracked, handTest;
+static Swing swing;
+static void swing_control(int walking, float *trigger, float dt);
+static float testYaw, testPitch, testReach, testSide;
+static XrPosef seriesOrigin;
+static XrPosef tracking_origin(void);
+static int inSeries;
+static float testRay[6], testCamera[16];
+static int testShot;
+static int running, acquired, stereo, anchored, test, flat;
+int quest_stereo(void) { return stereo; }
+static int levelTest;
+static int turnTest, tiltTest, rollTest;
+static float leanTest[3];
+static char testVehicle[32];
+static float bodyYaw;
+static TouchState touch;
+static int pendingTurn;
+static int thirdPerson;
+QuestAxes quest_axes(void) {
+    return (QuestAxes){touch.steer, touch.gas, touch.brake, touch.walk_x, touch.walk_y};
+}
+static DoorView door;
+static Dashboard dash;
+static FadeSkip skip;
+static int frameFade;
+static int reticleVisible;
+static float reticleGap, reticleDepth;
+static void draw_overlays(void);
+static GLuint target, single, depth, color, scratch;
+static PFNGLFRAMEBUFFERTEXTUREMULTIVIEWOVRPROC attach;
+static SDL_Joystick *pad;
+static const char *storage;
+static const XrPosef identity = { .orientation.w = 1.0f };
+
+static int check(XrResult result, const char *call) {
+    if (XR_SUCCEEDED(result)) return 1;
+    fprintf(stderr, "[xr] %s failed (%d)\n", call, result);
+    return 0;
+}
+#define XR(call) do { if (!check((call), #call)) return 0; } while (0)
+
+int quest_boot(int argc, char **argv) {
+    storage = SDL_AndroidGetExternalStoragePath();
+    if (!storage) return 0;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/familia.log", storage);
+    if (!freopen(path, "w", stderr)) {
+        __android_log_print(ANDROID_LOG_ERROR, "Familia", "Cannot open %s", path);
+        return 0;
+    }
+    setvbuf(stderr, NULL, _IONBF, 0);
+    snprintf(path, sizeof path, "%s/data", storage);
+    setenv("FAMILIA_GAME_DIR", path, 1);
+    setenv("FAMILIA_GLTHREAD", "0", 1);
+    setenv("FAMILIA_STREAM", "1", 1);
+    setenv("FAMILIA_STATS", "1", 1);
+    setenv("FAMILIA_TEX_EVICT", "0", 1);
+    if (argc == 3) {
+        test = 1;
+        setenv("FAMILIA_USER_DIR", argv[2], 1);
+        setenv("FAMILIA_MOVIES", "0", 1);
+        setenv("FAMILIA_PADDBG", "1", 1);
+        if (strcmp(argv[1], "ride") == 0)
+            setenv("FAMILIA_INPUT_SCRIPT", "8:enter,13:down,14:down,15:down,16:down,18:enter,24:enter,40:pad_rt:12", 1);
+        if (!strcmp(argv[1], "park"))
+            setenv("FAMILIA_INPUT_SCRIPT", "4:enter,7:down,7.6:down,8.2:down,8.8:down,9.5:enter,11:enter", 1);
+    }
+    fprintf(stderr, "[quest] data %s, launch %s\n", path, test ? argv[1] : "normal");
+    SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0");
+    if (SDL_Init(SDL_INIT_GAMECONTROLLER) < 0) return 0;
+    // The original DirectInput/keyboard mappings also handle menu navigation,
+    // short presses and the game's separate controls on foot and in a car.
+    SDL_VirtualJoystickDesc desc = {
+        .version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION, .type = SDL_JOYSTICK_TYPE_GAMECONTROLLER,
+        .naxes = SDL_CONTROLLER_AXIS_MAX, .nbuttons = SDL_CONTROLLER_BUTTON_DPAD_RIGHT + 1,
+        .name = "Quest Touch", .vendor_id = 0x045e, .product_id = 0x028e
+    };
+    int index = SDL_JoystickAttachVirtualEx(&desc);
+    if (index >= 0) pad = SDL_JoystickOpen(index);
+    if (!pad) fprintf(stderr, "[quest] Touch pad unavailable: %s\n", SDL_GetError());
+    return 1;
+}
+
+static XrActionSet controls;
+enum { A, B, X, Y, Menu, L3, R3, LT, RT, LG, RG, LS, RS, Aim, ActionCount };
+static const struct {
+    const char *name, *binding;
+} bindings[ActionCount] = {
+    {"a","right/input/a/click"}, {"b","right/input/b/click"},
+    {"x","left/input/x/click"}, {"y","left/input/y/click"},
+    {"menu","left/input/menu/click"},
+    {"left_click","left/input/thumbstick/click"}, {"right_click","right/input/thumbstick/click"},
+    {"left_trigger","left/input/trigger/value"}, {"right_trigger","right/input/trigger/value"},
+    {"left_grip","left/input/squeeze/value"}, {"right_grip","right/input/squeeze/value"},
+    {"left_stick","left/input/thumbstick"}, {"right_stick","right/input/thumbstick"},
+    {"right_aim","right/input/aim/pose"}
+};
+static XrAction actions[ActionCount];
+
+static int setup_controls(void) {
+    XrActionSetCreateInfo set = {XR_TYPE_ACTION_SET_CREATE_INFO, .actionSetName="controls",
+                                 .localizedActionSetName="Controls"};
+    XR(xrCreateActionSet(instance, &set, &controls));
+    XrActionSuggestedBinding paths[ActionCount];
+    for (int i = 0; i < ActionCount; ++i) {
+        XrActionCreateInfo info = {XR_TYPE_ACTION_CREATE_INFO};
+        info.actionType = i < LT ? XR_ACTION_TYPE_BOOLEAN_INPUT :
+                          i < LS ? XR_ACTION_TYPE_FLOAT_INPUT :
+                          i < Aim ? XR_ACTION_TYPE_VECTOR2F_INPUT : XR_ACTION_TYPE_POSE_INPUT;
+        snprintf(info.actionName, sizeof info.actionName, "%s", bindings[i].name);
+        snprintf(info.localizedActionName, sizeof info.localizedActionName, "%s", bindings[i].name);
+        XR(xrCreateAction(controls, &info, &actions[i]));
+        char path[128];
+        snprintf(path, sizeof path, "/user/hand/%s", bindings[i].binding);
+        paths[i].action = actions[i];
+        XR(xrStringToPath(instance, path, &paths[i].binding));
+    }
+    XrInteractionProfileSuggestedBinding profile = { XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING,
+        .countSuggestedBindings=ActionCount, .suggestedBindings=paths };
+    XR(xrStringToPath(instance, "/interaction_profiles/oculus/touch_controller", &profile.interactionProfile));
+    XR(xrSuggestInteractionProfileBindings(instance, &profile));
+    XrSessionActionSetsAttachInfo link = {XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO,
+        .countActionSets=1, .actionSets=&controls};
+    XR(xrAttachSessionActionSets(session, &link));
+    XrActionSpaceCreateInfo space = {XR_TYPE_ACTION_SPACE_CREATE_INFO,
+        .action=actions[Aim], .poseInActionSpace=identity};
+    XR(xrCreateActionSpace(session, &space, &rightAim));
+    return 1;
+}
+
+// Exercise the same SDL joystick path when running unattended smoke tests.
+static void test_input(int *buttons, float *axis) {
+    static unsigned tick, until;
+    static XrTime seriesStart;
+    static float seriesTravel, seriesDuration;
+    static float analog[3];
+    static char key[24];
+    if ((tick++ % 6) == 0) {
+        char path[1024];
+        snprintf(path, sizeof path, "%s/control", storage);
+        FILE *f = fopen(path, "r");
+        if (f) {
+            int x, y;
+            if (fscanf(f, "%23s", key) == 1) {
+                until = tick + 10;
+                if (!strcmp(key, "level")) levelTest = 1;
+                if (!strcmp(key, "track")) levelTest = handTest = 0;
+                if (!strcmp(key, "hand") && fscanf(f, "%f%f", &testYaw, &testPitch) == 2) handTest = 1;
+                if (!strcmp(key, "lost")) handTest = -1;
+                if (!strcmp(key, "tilt") && fscanf(f, "%d", &x) == 1) tiltTest = x % 180;
+                if (!strcmp(key, "roll") && fscanf(f, "%d", &x) == 1) rollTest = x % 360;
+                if (!strcmp(key, "turn") && fscanf(f, "%d", &x) == 1) turnTest = x % 360;
+                if (!strcmp(key, "lean")) {
+                    float offset[3];
+                    if (fscanf(f,"%f%f%f",offset,offset+1,offset+2)==3)
+                        memcpy(leanTest,offset,sizeof offset);
+                }
+                if (!strcmp(key, "wheel") && fscanf(f, "%31s", testVehicle) == 1 &&
+                    !strcmp(testVehicle, "auto")) testVehicle[0] = 0;
+                if (!strcmp(key, "axes") && fscanf(f, "%f%f%f", analog, analog+1, analog+2) == 3)
+                    until = tick + 72;
+                if (!strcmp(key, "snap")) until = tick + 60;
+                if (!strcmp(key, "series")) {
+                    seriesStart = frame.predictedDisplayTime;
+                    // Keep the simulated displacement independent of head
+                    // tracking noise, especially at the travel threshold.
+                    seriesOrigin = tracking_origin();
+                    seriesTravel = .24f;
+                    seriesDuration = .065f;
+                    if (fscanf(f,"%d%d",&x,&y)==2 && x>=0 && x<=100 && y>0 && y<=780) {
+                        seriesTravel = x*.01f;
+                        seriesDuration = y*.001f;
+                    }
+                    fprintf(stderr,"[quest] series %.0f cm %.0f ms\n",seriesTravel*100,seriesDuration*1000);
+                }
+                if (!strcmp(key, "holdr3") || !strcmp(key, "stickup") || !strcmp(key, "stickdown"))
+                    until = tick + 60;
+                if (!strcmp(key, "duck") || !strcmp(key, "drive") || !strcmp(key, "glance") ||
+                    !strcmp(key, "rear") || !strcmp(key, "walk"))
+                    until = tick + 120;
+                if (!strcmp(key, "move") && fscanf(f, "%d%d", &x, &y) == 2) {
+                    SDL_Event e = {.motion={.type=SDL_MOUSEMOTION, .xrel=x, .yrel=y}};
+                    SDL_PushEvent(&e);
+                }
+                fprintf(stderr, "[quest] test input %s\n", key);
+            }
+            fclose(f);
+            unlink(path);
+        }
+    }
+    testReach = testSide = 0;
+    inSeries = 0;
+    if (!strcmp(key, "series")) {
+        // Four sweeps with independent wrist rotation on the OpenXR clock.
+        float t = (frame.predictedDisplayTime-seriesStart)*1.e-9f;
+        if (t>=0 && t<4*.78f) {
+            int n = (int)(t/.78f);
+            float u = fminf(1.f,(t-n*.78f)/.13f);
+            float v = fminf(1.f,(t-n*.78f)/seriesDuration);
+            handTest = inSeries = 1;
+            testPitch = 0;
+            testYaw = -38.f * (n%2 ? 1.f-u : u);
+            testSide = -seriesTravel * (n%2 ? 1.f-v : v);
+        }
+        return;
+    }
+    if (tick >= until) return;
+    if (!strcmp(key, "axes")) {
+        axis[0] = analog[0];
+        if (fam_touch_mode() == TOUCH_CAR) {
+            axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT] = analog[1];
+            axis[SDL_CONTROLLER_AXIS_TRIGGERLEFT] = analog[2];
+        } else axis[1] = analog[1];
+    }
+    if (!strcmp(key, "snap")) axis[2] = -1;
+    if (!strcmp(key, "walk")) axis[1] = -1;
+    if (!strcmp(key, "duck")) buttons[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER] = 1;
+    if (!strcmp(key, "drive")) axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT] = 1;
+    if (!strcmp(key, "glance")) buttons[SDL_CONTROLLER_BUTTON_LEFTSHOULDER] = 1;
+    if (!strcmp(key, "rear"))
+        buttons[SDL_CONTROLLER_BUTTON_LEFTSHOULDER] = buttons[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER] = 1;
+    if (!strcmp(key, "tap") && until-tick >= 9) axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT] = 1;
+    if (!strcmp(key, "rt")) axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT] = 1;
+    if (!strcmp(key, "swing")) {
+        handTest = 1;
+        testYaw = -7.f * (10-(until-tick));
+    }
+    if (!strcmp(key, "punch")) {
+        handTest = 1;
+        testReach = .055f * fminf(until-tick, 10-(until-tick));
+    }
+    if (!strcmp(key, "up")) axis[1] = -1;
+    if (!strcmp(key, "down")) axis[1] = 1;
+    if (!strcmp(key, "left")) axis[0] = -1;
+    if (!strcmp(key, "right")) axis[0] = 1;
+    if (!strcmp(key, "a")) buttons[SDL_CONTROLLER_BUTTON_A] = 1;
+    if (!strcmp(key, "b")) buttons[SDL_CONTROLLER_BUTTON_B] = 1;
+    if (!strcmp(key, "x") || !strcmp(key, "map")) buttons[SDL_CONTROLLER_BUTTON_X] = 1;
+    if (!strcmp(key, "y")) buttons[SDL_CONTROLLER_BUTTON_Y] = 1;
+    if (!strcmp(key, "lt")) axis[SDL_CONTROLLER_AXIS_TRIGGERLEFT] = 1;
+    if (!strcmp(key, "lb")) buttons[SDL_CONTROLLER_BUTTON_LEFTSHOULDER] = 1;
+    if (!strcmp(key, "rb")) buttons[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER] = 1;
+    if (!strcmp(key, "l3")) buttons[SDL_CONTROLLER_BUTTON_LEFTSTICK] = 1;
+    if (!strcmp(key, "r3") || !strcmp(key, "holdr3")) buttons[SDL_CONTROLLER_BUTTON_RIGHTSTICK] = 1;
+    if (!strcmp(key, "stickup")) axis[SDL_CONTROLLER_AXIS_RIGHTY] = -1;
+    if (!strcmp(key, "stickdown")) axis[SDL_CONTROLLER_AXIS_RIGHTY] = 1;
+    if (!strcmp(key, "look")) axis[2] = 1;
+    if (!strcmp(key, "menu")) buttons[SDL_CONTROLLER_BUTTON_START] = 1;
+    if (!strcmp(key, "both")) buttons[SDL_CONTROLLER_BUTTON_LEFTSTICK] = buttons[SDL_CONTROLLER_BUTTON_RIGHTSTICK] = 1;
+    if (!strncmp(key, "a+", 2) || !strncmp(key, "x+", 2)) {
+        buttons[key[0]=='a' ? SDL_CONTROLLER_BUTTON_A : SDL_CONTROLLER_BUTTON_X] = 1;
+        if (!strcmp(key + 2, "left")) axis[2] = -1;
+        if (!strcmp(key + 2, "right")) axis[2] = 1;
+        if (!strcmp(key + 2, "up")) axis[3] = -1;
+        if (!strcmp(key + 2, "down")) axis[3] = 1;
+    }
+}
+
+static void input(void) {
+    if (!pad) return;
+    XrActiveActionSet active = {controls, XR_NULL_PATH};
+    XrActionsSyncInfo sync = {XR_TYPE_ACTIONS_SYNC_INFO, .countActiveActionSets=1, .activeActionSets=&active};
+    int b[SDL_CONTROLLER_BUTTON_MAX] = {0};
+    float axis[SDL_CONTROLLER_AXIS_MAX] = {0};
+    XrVector2f stick[2] = {0};
+    handValid = handTracked = 0;
+    if (state == XR_SESSION_STATE_FOCUSED && xrSyncActions(session, &sync) == XR_SUCCESS) {
+        const int keys[] = {SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B,
+            SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_Y, SDL_CONTROLLER_BUTTON_START,
+            SDL_CONTROLLER_BUTTON_LEFTSTICK, SDL_CONTROLLER_BUTTON_RIGHTSTICK};
+        for (int i = 0; i < ActionCount; ++i) {
+            XrActionStateGetInfo get = {XR_TYPE_ACTION_STATE_GET_INFO, .action=actions[i]};
+            if (i < LT) {
+                XrActionStateBoolean v = {XR_TYPE_ACTION_STATE_BOOLEAN};
+                if (XR_SUCCEEDED(xrGetActionStateBoolean(session, &get, &v)) && v.isActive)
+                    b[keys[i]] = v.currentState;
+            } else if (i < LS) {
+                XrActionStateFloat v = {XR_TYPE_ACTION_STATE_FLOAT};
+                if (XR_SUCCEEDED(xrGetActionStateFloat(session, &get, &v)) && v.isActive) {
+                    if (i < LG) axis[SDL_CONTROLLER_AXIS_TRIGGERLEFT + i - LT] = v.currentState;
+                    else b[SDL_CONTROLLER_BUTTON_LEFTSHOULDER + i - LG] = v.currentState > 0.5f;
+                }
+            } else if (i < Aim) {
+                XrActionStateVector2f v = {XR_TYPE_ACTION_STATE_VECTOR2F};
+                if (XR_SUCCEEDED(xrGetActionStateVector2f(session, &get, &v)) && v.isActive)
+                    stick[i-LS] = v.currentState;
+            } else {
+                XrActionStatePose pose = {XR_TYPE_ACTION_STATE_POSE};
+                XrSpaceLocation loc = {XR_TYPE_SPACE_LOCATION};
+                const XrSpaceLocationFlags valid = XR_SPACE_LOCATION_POSITION_VALID_BIT |
+                                                   XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+                if (xrGetActionStatePose(session, &get, &pose) == XR_SUCCESS && pose.isActive &&
+                    xrLocateSpace(rightAim, local, frame.predictedDisplayTime, &loc) == XR_SUCCESS &&
+                    (loc.locationFlags & valid) == valid) {
+                    hand = loc.pose;
+                    handValid = 1;
+                    const XrSpaceLocationFlags tracking = XR_SPACE_LOCATION_POSITION_TRACKED_BIT |
+                                                          XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
+                    handTracked = (loc.locationFlags & tracking) == tracking;
+                }
+            }
+        }
+    }
+    axis[0] = stick[0].x; axis[1] = -stick[0].y;
+    axis[2] = stick[1].x; axis[3] = -stick[1].y;
+    if (test) test_input(b, axis);
+    touch_transition(&touch, b, axis, fam_touch_mode());
+    Uint32 now = SDL_GetTicks();
+    int queued = skip.pending;
+    touch_fade(&skip, &touch, b, frameFade, now);
+    if (test && queued != skip.pending)
+        fprintf(stderr, "[skip] %s mode %d fade %d\n", skip.pending ? "queued" : "cleared", touch.mode, frameFade);
+    frameFade = 0;
+    int character = quest_character_view() && !flat && frame.shouldRender;
+    touch_modifier(&touch, b, axis, now, character);
+    enum TouchClick click = touch_clicks(&touch, b, now, character);
+    if (click == CLICK_SCREEN) { flat = !flat; anchored = 0; }
+    if (click == CLICK_VIEW && (state == XR_SESSION_STATE_FOCUSED || test)) {
+        thirdPerson = !thirdPerson;
+        bodyYaw = 0;
+        pendingTurn = 0;
+        if (test) fprintf(stderr,"[pov] %s camera %s person\n",
+                          touch.mode == TOUCH_GUNNER ? "truck" : "walking",thirdPerson ? "third" : "first");
+    }
+    static XrTime last;
+    float dt = last ? (frame.predictedDisplayTime-last)*1.e-9f : frame.predictedDisplayPeriod*1.e-9f;
+    last = frame.predictedDisplayTime;
+    int walking = character && touch.mode == TOUCH_FOOT && !flat && !thirdPerson;
+    swing_control(walking, &axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT], dt);
+    int turn = touch_snap(&touch, axis, walking);
+    if (!walking || turn) pendingTurn = turn;
+    if (state == XR_SESSION_STATE_FOCUSED || test) {
+        touch_analog(&touch, axis, fmaxf(.001f, fminf(dt, .05f)));
+    } else {
+        touch = (TouchState){0};
+        skip = (FadeSkip){0};
+        memset(b, 0, sizeof b);
+        pendingTurn = 0;
+    }
+    for (int i = 0; i <= SDL_CONTROLLER_BUTTON_DPAD_RIGHT; ++i)
+        SDL_JoystickSetVirtualButton(pad, i, b[i]);
+    for (int i = 0; i < SDL_CONTROLLER_AXIS_MAX; ++i) {
+        float a = i >= SDL_CONTROLLER_AXIS_TRIGGERLEFT ? 2.f * axis[i] - 1.f : axis[i];
+        SDL_JoystickSetVirtualAxis(pad, i, (Sint16)(32767.f * fmaxf(-1.f, fminf(a, 1.f))));
+    }
+}
+
+static PFN_xrRequestDisplayRefreshRateFB requestRate;
+static PFN_xrGetDisplayRefreshRateFB getRate;
+static int rateExtension, activeSize=-1, activeRate=-1;
+int quest_width, quest_height;
+extern void fam_update_output_rect(void);
+
+static int supports_rates(void) {
+    uint32_t count=0;
+    if (XR_FAILED(xrEnumerateInstanceExtensionProperties(NULL,0,&count,NULL))) return 0;
+    XrExtensionProperties *p=calloc(count,sizeof *p);
+    if (!p) return 0;
+    for (uint32_t i=0;i<count;i++) p[i].type=XR_TYPE_EXTENSION_PROPERTIES;
+    int found=0;
+    if (XR_SUCCEEDED(xrEnumerateInstanceExtensionProperties(NULL,count,&count,p))) {
+        for (uint32_t i=0;i<count;i++)
+            if (!strcmp(p[i].extensionName,XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME)) found=1;
+    }
+    free(p);
+    return found;
+}
+
+static void query_rates(void) {
+    PFN_xrEnumerateDisplayRefreshRatesFB enumerate;
+    uint32_t n=0;
+    float current=0;
+    if (!rateExtension ||
+        XR_FAILED(xrGetInstanceProcAddr(instance,"xrEnumerateDisplayRefreshRatesFB",(PFN_xrVoidFunction *)&enumerate)) ||
+        XR_FAILED(xrGetInstanceProcAddr(instance,"xrRequestDisplayRefreshRateFB",(PFN_xrVoidFunction *)&requestRate)) ||
+        XR_FAILED(xrGetInstanceProcAddr(instance,"xrGetDisplayRefreshRateFB",(PFN_xrVoidFunction *)&getRate)) ||
+        XR_FAILED(enumerate(session,MAX_RATES,&n,display.rates)) || !n ||
+        XR_FAILED(getRate(session,&current))) {
+        fprintf(stderr,"[display] using system refresh rate\n");
+        return;
+    }
+    display.rate_count=n;
+    display.default_rate=rate_index(&display,current);
+    if (display.default_rate<0) display.default_rate=0;
+    fprintf(stderr,"[display] system %.2f Hz, available:",current);
+    for (uint32_t i=0;i<n;i++) fprintf(stderr," %.2f",display.rates[i]);
+    fprintf(stderr,"\n");
+}
+
+static int query_sizes(XrSystemId device) {
+    XrViewConfigurationView v[2]={{XR_TYPE_VIEW_CONFIGURATION_VIEW},{XR_TYPE_VIEW_CONFIGURATION_VIEW}};
+    uint32_t n=0;
+    XR(xrEnumerateViewConfigurationViews(instance,device,XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,2,&n,v));
+    if (n!=2) return 0;
+    char model[PROP_VALUE_MAX]={0};
+    __system_property_get("ro.product.model",model);
+    EyeSize suggested={v[0].recommendedImageRectWidth,v[0].recommendedImageRectHeight};
+    EyeSize limit={v[0].maxImageRectWidth,v[0].maxImageRectHeight};
+    if (v[1].maxImageRectWidth<v[0].maxImageRectWidth) limit.width=v[1].maxImageRectWidth;
+    if (v[1].maxImageRectHeight<v[0].maxImageRectHeight) limit.height=v[1].maxImageRectHeight;
+    display_sizes(&display,model,suggested,limit);
+    fprintf(stderr,"[display] %s, suggested %dx%d, limit %dx%d\n",
+            model,suggested.width,suggested.height,limit.width,limit.height);
+    return display.count>0;
+}
+
+static int create_instance(JNIEnv *env, jobject activity) {
+    JavaVM *vm = NULL;
+    if (!activity || (*env)->GetJavaVM(env, &vm) != JNI_OK) return 0;
+    PFN_xrInitializeLoaderKHR init;
+    XR(xrGetInstanceProcAddr(XR_NULL_HANDLE, "xrInitializeLoaderKHR", (PFN_xrVoidFunction *)&init));
+    XrLoaderInitInfoAndroidKHR loader = {XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR,
+        .applicationVM=vm, .applicationContext=activity};
+    XR(init((const XrLoaderInitInfoBaseHeaderKHR *)&loader));
+    const char *extensions[] = {XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME,
+                                XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME,
+                                XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME};
+    rateExtension=supports_rates();
+    XrInstanceCreateInfoAndroidKHR android = {XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR,
+        .applicationVM=vm, .applicationActivity=activity};
+    XrInstanceCreateInfo info = {XR_TYPE_INSTANCE_CREATE_INFO, .next=&android,
+        .applicationInfo={.applicationName="The Familia", .apiVersion=XR_MAKE_VERSION(1,0,0)},
+        .enabledExtensionCount=rateExtension ? 3 : 2, .enabledExtensionNames=extensions};
+    XR(xrCreateInstance(&info, &instance));
+    return 1;
+}
+
+static GLuint texture(GLenum format, EyeSize s) {
+    GLuint id;
+    glGenTextures(1, &id);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, id);
+    glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, format, s.width, s.height, 2);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    return id;
+}
+
+static int bind_target(GLuint image) {
+    color = image;
+    glBindFramebuffer(GL_FRAMEBUFFER, target);
+    attach(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, image, 0, 0, 2);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) return 1;
+    fprintf(stderr, "[xr] incomplete multiview framebuffer, GL %x\n", glGetError());
+    return 0;
+}
+
+void quest_movie_target(void) {
+    glBindFramebuffer(GL_FRAMEBUFFER, single);
+    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, color, 0, 0);
+}
+
+// Replace a complete stereo target between xrEndFrame and xrWaitFrame.
+// Keep the old chain usable if allocation of the new extent fails.
+static int change_size(int index) {
+    EyeSize s=display.sizes[index];
+    XrSwapchain next=XR_NULL_HANDLE;
+    XrSwapchainImageOpenGLESKHR *newImages=NULL;
+    GLuint z=0, temp=0, fbo=0;
+    XrSwapchainCreateInfo ci={XR_TYPE_SWAPCHAIN_CREATE_INFO,
+        .usageFlags=XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT,
+        .format=GL_SRGB8_ALPHA8, .sampleCount=1, .width=s.width, .height=s.height,
+        .faceCount=1, .arraySize=2, .mipCount=1};
+    uint32_t n=0;
+    if (XR_FAILED(xrCreateSwapchain(session,&ci,&next)) ||
+        XR_FAILED(xrEnumerateSwapchainImages(next,0,&n,NULL)) || !n) goto failed;
+    newImages=calloc(n,sizeof *newImages);
+    if (!newImages) goto failed;
+    for (uint32_t i=0;i<n;++i) newImages[i].type=XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR;
+    if (XR_FAILED(xrEnumerateSwapchainImages(next,n,&n,(XrSwapchainImageBaseHeader *)newImages))) goto failed;
+    glGenFramebuffers(1,&fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+    z=texture(GL_DEPTH24_STENCIL8,s);
+    temp=texture(GL_SRGB8_ALPHA8,s);
+    attach(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,z,0,0,2);
+    attach(GL_FRAMEBUFFER,GL_STENCIL_ATTACHMENT,z,0,0,2);
+    attach(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,temp,0,0,2);
+    if (!fbo || !z || !temp || glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE ||
+        glGetError()!=GL_NO_ERROR) goto failed;
+    if (chain) {
+        glDeleteFramebuffers(1,&single);
+        glDeleteFramebuffers(1,&target);
+        glDeleteTextures(1,&depth);
+        glDeleteTextures(1,&scratch);
+        xrDestroySwapchain(chain);
+        free(images);
+    }
+    glGenFramebuffers(1,&single);
+    target=fbo;
+    chain=next;
+    images=newImages;
+    depth=z;
+    color=scratch=temp;
+    quest_width=s.width;
+    quest_height=s.height;
+    activeSize=index;
+    fam_update_output_rect();
+    fprintf(stderr,"[xr] %u images %dx%d, multiview2 GL %x\n",n,quest_width,quest_height,glGetError());
+    return 1;
+failed:
+    fprintf(stderr,"[display] could not allocate %dx%d, GL %x\n",s.width,s.height,glGetError());
+    glDeleteFramebuffers(1,&fbo);
+    glDeleteTextures(1,&z);
+    glDeleteTextures(1,&temp);
+    if (next) xrDestroySwapchain(next);
+    free(newImages);
+    glBindFramebuffer(GL_FRAMEBUFFER,target);
+    return 0;
+}
+
+static void apply_display(void) {
+    if (display.selected!=activeSize && !change_size(display.selected)) display.selected=activeSize;
+    if (display.rate_count && display.rate!=activeRate) {
+        float hz=display.rates[display.rate], current=0;
+        XrResult result=requestRate(session,hz);
+        if (XR_FAILED(result)) {
+            if (XR_SUCCEEDED(getRate(session,&current))) display.rate=rate_index(&display,current);
+            if (display.rate<0 || current<=0) display.rate=display.default_rate;
+            fprintf(stderr,"[display] %.2f Hz request rejected (%d)\n",hz,result);
+        } else fprintf(stderr,"[display] requested %.2f Hz\n",hz);
+        activeRate=display.rate;
+    }
+    display_labels();
+    if (display.changed) display_save();
+    display.changed=0;
+}
+
+static int setup_graphics(void) {
+    attach = (PFNGLFRAMEBUFFERTEXTUREMULTIVIEWOVRPROC)eglGetProcAddress("glFramebufferTextureMultiviewOVR");
+    if (!attach || !SDL_GL_ExtensionSupported("GL_OVR_multiview2")) return 0;
+    XrSystemGetInfo system = {XR_TYPE_SYSTEM_GET_INFO, .formFactor=XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY};
+    XrSystemId device;
+    XR(xrGetSystem(instance, &system, &device));
+    PFN_xrGetOpenGLESGraphicsRequirementsKHR requirements;
+    XR(xrGetInstanceProcAddr(instance, "xrGetOpenGLESGraphicsRequirementsKHR", (PFN_xrVoidFunction *)&requirements));
+    XrGraphicsRequirementsOpenGLESKHR caps = {XR_TYPE_GRAPHICS_REQUIREMENTS_OPENGL_ES_KHR};
+    XR(requirements(instance, device, &caps));
+
+    XrGraphicsBindingOpenGLESAndroidKHR binding = {XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR,
+        .display=eglGetCurrentDisplay(), .context=eglGetCurrentContext()};
+    EGLint id, count;
+    if (!eglQueryContext(binding.display, binding.context, EGL_CONFIG_ID, &id)) return 0;
+    EGLint config[] = {EGL_CONFIG_ID, id, EGL_NONE};
+    if (!eglChooseConfig(binding.display, config, &binding.config, 1, &count) || count != 1) return 0;
+    // SDL's window can be destroyed during sleep. The game never presents to it.
+    EGLint size[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
+    EGLSurface surface = eglCreatePbufferSurface(binding.display, binding.config, size);
+    if (!surface || !eglMakeCurrent(binding.display, surface, surface, binding.context)) return 0;
+    SDL_SetHint(SDL_HINT_VIDEO_EXTERNAL_CONTEXT, "1");
+    XrSessionCreateInfo si = {XR_TYPE_SESSION_CREATE_INFO, .next=&binding, .systemId=device};
+    XR(xrCreateSession(instance, &si, &session));
+    XrReferenceSpaceCreateInfo space = {XR_TYPE_REFERENCE_SPACE_CREATE_INFO,
+        .referenceSpaceType=XR_REFERENCE_SPACE_TYPE_LOCAL, .poseInReferenceSpace=identity};
+    XR(xrCreateReferenceSpace(session, &space, &local));
+    space.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+    XR(xrCreateReferenceSpace(session, &space, &head));
+    if (SDL_GL_ExtensionSupported("GL_EXT_sRGB_write_control")) glDisable(GL_FRAMEBUFFER_SRGB_EXT);
+    if (!query_sizes(device)) return 0;
+    query_rates();
+    display_load();
+    for (int i=display.selected; i<display.count; ++i) {
+        if (change_size(i)) {
+            display.selected=i;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int quest_start(void) {
+    JNIEnv *env = SDL_AndroidGetJNIEnv();
+    jobject activity = SDL_AndroidGetActivity();
+    int ok = env && create_instance(env, activity);
+    if (env && activity) (*env)->DeleteLocalRef(env, activity);
+    if (!ok || !setup_graphics() || !setup_controls()) {
+        fprintf(stderr, "[xr] startup failed, EGL %x, SDL %s\n", eglGetError(), SDL_GetError());
+        return 0;
+    }
+    return 1;
+}
+
+static int events(void) {
+    XrEventDataBuffer e = {XR_TYPE_EVENT_DATA_BUFFER};
+    while (xrPollEvent(instance, &e) == XR_SUCCESS) {
+        if (e.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) return 0;
+        if (e.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) anchored = 0;
+        if (e.type == XR_TYPE_EVENT_DATA_DISPLAY_REFRESH_RATE_CHANGED_FB) {
+            XrEventDataDisplayRefreshRateChangedFB *hz=(XrEventDataDisplayRefreshRateChangedFB *)&e;
+            fprintf(stderr,"[display] active %.2f Hz\n",hz->toDisplayRefreshRate);
+        }
+        if (e.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
+            state = ((XrEventDataSessionStateChanged *)&e)->state;
+            fprintf(stderr, "[xr] session state %d\n", state);
+            if (state == XR_SESSION_STATE_READY && !running) {
+                XrSessionBeginInfo info = {XR_TYPE_SESSION_BEGIN_INFO,
+                    .primaryViewConfigurationType=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO};
+                XR(xrBeginSession(session, &info));
+                running = 1;
+                activeRate = -1;
+                anchored = 0;
+            } else if (state == XR_SESSION_STATE_STOPPING && running) {
+                XR(xrEndSession(session));
+                running = 0;
+            } else if (state == XR_SESSION_STATE_EXITING || state == XR_SESSION_STATE_LOSS_PENDING) {
+                return 0;
+            }
+        }
+        e.type = XR_TYPE_EVENT_DATA_BUFFER;
+    }
+    return 1;
+}
+
+static void center(XrPosef pose) {
+    // Remove pitch and roll so that leaning at a menu doesn't tilt the horizon.
+    XrQuaternionf q = pose.orientation;
+    float yaw = atan2f(2.f*(q.x*q.z + q.w*q.y), 1.f-2.f*(q.x*q.x + q.y*q.y));
+    anchor = (XrPosef){{0, sinf(yaw*.5f), 0, cosf(yaw*.5f)}, pose.position};
+    // A synthetic test turn is already relative to the current pose.
+    if (!levelTest) bodyYaw = 0;
+    anchored = 1;
+}
+
+static void update_anchor(XrPosef pose) {
+    // If the headset was lying face down at launch, yaw was unreliable.
+    // Center again once the wearer raises it, then allow unrestricted motion.
+    static int waiting;
+    XrQuaternionf q = pose.orientation;
+    float vertical = fabsf(2.f * (q.y*q.z - q.x*q.w));
+    if (!anchored) {
+        center(pose);
+        waiting = vertical > .9f;
+    } else if (waiting && vertical < .5f) {
+        center(pose);
+        waiting = 0;
+    }
+}
+
+static int begin(void) {
+    if (!events()) return 0;
+    while (!running) {
+        SDL_PumpEvents();
+        SDL_FlushEvents(SDL_APP_WILLENTERBACKGROUND, SDL_APP_DIDENTERFOREGROUND);
+        if (SDL_HasEvent(SDL_QUIT) || !events()) return 0;
+        SDL_Delay(10);
+    }
+    if (display.changed || (activeRate<0 && display.rate_count)) apply_display();
+    XrFrameWaitInfo wait = {XR_TYPE_FRAME_WAIT_INFO};
+    XrFrameBeginInfo start = {XR_TYPE_FRAME_BEGIN_INFO};
+    frame = (XrFrameState){XR_TYPE_FRAME_STATE};
+    XR(xrWaitFrame(session, &wait, &frame));
+    XR(xrBeginFrame(session, &start));
+    reticleVisible = 0;
+    reticleDepth = 0;
+    testShot = 0;
+    dash.ready = 0;
+    input();
+    int previous = stereo;
+    stereo = 0;
+    if (!frame.shouldRender) return bind_target(scratch);
+    XrSpaceLocation loc = {XR_TYPE_SPACE_LOCATION};
+    XR(xrLocateSpace(head, local, frame.predictedDisplayTime, &loc));
+    const uint64_t valid = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+    if ((loc.locationFlags & valid) == valid) update_anchor(loc.pose);
+    if (anchored && !flat && (loc.locationFlags & valid) == valid && fam_in_game()) {
+        tracked = loc.pose;
+        XrViewLocateInfo vi = {XR_TYPE_VIEW_LOCATE_INFO,
+            .viewConfigurationType=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
+            .displayTime=frame.predictedDisplayTime, .space=local};
+        XrViewState vs = {XR_TYPE_VIEW_STATE};
+        views[0].type = views[1].type = XR_TYPE_VIEW;
+        uint32_t n;
+        XR(xrLocateViews(session, &vi, &vs, 2, &n, views));
+        const uint64_t flags = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
+        stereo = n == 2 && (vs.viewStateFlags & flags) == flags;
+    }
+    enum TouchMode mode = fam_touch_mode();
+    if (!stereo || mode == TOUCH_CUTSCENE || mode == TOUCH_GUNNER) door = (DoorView){0};
+    if (mode == TOUCH_CAR || mode == TOUCH_GUNNER) bodyYaw = 0;
+    if (!quest_first_person()) pendingTurn = 0;
+    if (previous != stereo) fprintf(stderr, "[xr] %s\n", stereo ? "stereo" : "panel");
+    XrSwapchainImageAcquireInfo acquire = {XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    uint32_t i;
+    XR(xrAcquireSwapchainImage(chain, &acquire, &i));
+    XrSwapchainImageWaitInfo imageWait = {XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, .timeout=XR_INFINITE_DURATION};
+    XR(xrWaitSwapchainImage(chain, &imageWait));
+    acquired = 1;
+    return bind_target(images[i].image);
+}
+
+// Debug smoke runs can request a single readback without recording the
+// passthrough or system UI. Read one layer at a time from a non-multiview FBO.
+static void capture(int eyes) {
+    static unsigned frameNumber;
+    if ((frameNumber++ % 12) != 0 && !testShot) return;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/capture-shot", storage);
+    if (!testShot || access(path, F_OK))
+        snprintf(path, sizeof path, "%s/capture", storage);
+    if (access(path, F_OK) || unlink(path)) return;
+    size_t size = quest_width * quest_height * 4;
+    void *px = malloc(size);
+    if (!px) return;
+    glBindFramebuffer(GL_FRAMEBUFFER, single);
+    for (int eye = 0; eye < eyes; ++eye) {
+        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, color, 0, eye);
+        glReadPixels(0, 0, quest_width, quest_height, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        snprintf(path, sizeof path, "%s/%s.rgba", storage, eye ? "right" : "left");
+        FILE *out = fopen(path, "wb");
+        size_t written = out ? fwrite(px, 1, size, out) : 0;
+        if (out) fclose(out);
+        fprintf(stderr, "[xr] captured eye %d, %zu bytes, GL %x\n", eye, written, glGetError());
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, target);
+    free(px);
+}
+
+static int finish(int movie) {
+    XrFrameEndInfo end = {XR_TYPE_FRAME_END_INFO, .displayTime=frame.predictedDisplayTime,
+        .environmentBlendMode=XR_ENVIRONMENT_BLEND_MODE_OPAQUE};
+    XrSwapchainSubImage image = {chain, {{0,0},{quest_width,quest_height}}, 0};
+    XrCompositionLayerProjectionView eyes[2];
+    XrCompositionLayerProjection projection = {XR_TYPE_COMPOSITION_LAYER_PROJECTION,
+        .space=local, .viewCount=2, .views=eyes};
+    XrCompositionLayerQuad quad = {XR_TYPE_COMPOSITION_LAYER_QUAD, .space=local,
+        .eyeVisibility=XR_EYE_VISIBILITY_BOTH, .subImage=image, .pose=anchor, .size={2.4f,1.8f}};
+    const XrCompositionLayerBaseHeader *layer;
+    if (acquired) {
+        if (!movie) draw_overlays();
+        if (test) capture(stereo && !movie ? 2 : 1);
+        glFlush();
+        XrSwapchainImageReleaseInfo release = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        XR(xrReleaseSwapchainImage(chain, &release));
+        acquired = 0;
+        if (stereo && !movie) {
+            for (int i = 0; i < 2; ++i) {
+                image.imageArrayIndex = i;
+                eyes[i] = (XrCompositionLayerProjectionView){XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW,
+                    .pose=views[i].pose, .fov=views[i].fov, .subImage=image};
+            }
+            layer = (const XrCompositionLayerBaseHeader *)&projection;
+        } else {
+            const XrQuaternionf q = anchor.orientation;
+            quad.pose.position.x -= 1.8f * (2.f*q.y*q.w);
+            quad.pose.position.z -= 1.8f * (1.f-2.f*q.y*q.y);
+            layer = (const XrCompositionLayerBaseHeader *)&quad;
+        }
+        if (anchored) { end.layerCount = 1; end.layers = &layer; }
+    }
+    XR(xrEndFrame(session, &end));
+    return 1;
+}
+
+void quest_present(int movie) {
+    if ((running && !finish(movie)) || !begin()) {
+        fprintf(stderr, "[xr] leaving game\n");
+        if (session) xrDestroySession(session);
+        if (instance) xrDestroyInstance(instance);
+        exit(0);
+    }
+}
+
+#include "win32hle.h"
+
+static uint32_t player_game(void) {
+    uint32_t mission = MEM32(0x63788c);
+    return mission ? MEM32(mission + 0x24) : 0;
+}
+
+// Keep the game's camera in the second chase mode while rendering the
+// cockpit. Cycling once exposes that chase view, then the original cycle
+// continues. No extra mode number is written to game memory or saves.
+static int cockpit = 1;
+extern void __real_recomp_game_005ED190(void);
+void __wrap_recomp_game_005ED190(void) {
+    uint32_t game = player_game();
+    if (game && g_ecx == game + 0x4c && MEM32(g_esp + 4)) {
+        MEM32(0x6d4b20) = CHASE_VIEW;
+        cockpit = 1;
+    }
+    __real_recomp_game_005ED190();
+}
+
+extern void __real_recomp_game_005ED400(void);
+void __wrap_recomp_game_005ED400(void) {
+    uint32_t game = player_game();
+    // SetMode(-1, true) is the regular cycle command at 0x59398c.
+    if (game && g_ecx == game + 0x4c && MEM32(game + 0x58) &&
+        MEM32(g_esp + 4) == UINT32_MAX && MEM8(g_esp + 8)) {
+        if (MEM32(game + 0x5c) == CHASE_VIEW && cockpit && stereo) {
+            MEM32(g_esp + 4) = CHASE_VIEW;
+            cockpit = 0;
+        } else if (MEM32(game + 0x60) == CHASE_VIEW) {
+            cockpit = 1;
+        }
+    }
+    __real_recomp_game_005ED400();
+}
+
+// Game.exe requests a 16..83 ms frame at 0x5BE7D1. While xrWaitFrame
+// paces the game, remove the extra 16 ms floor. Keep LS3D's elapsed time
+// calculation and its 83 ms clamp across stalls and headset sleep.
+extern void __real_recomp_ls3df_10072100(void);
+void __wrap_recomp_ls3df_10072100(void) {
+    if (running && frame.shouldRender && MEM32(g_esp + 8) == 16 && MEM32(g_esp + 12) == 83)
+        MEM32(g_esp + 8) = 1;
+    __real_recomp_ls3df_10072100();
+}
+
+// LS3DF 1.2 I3D_driver::Render(driver, scene). The camera must move before
+// ProcessPortals and occluder selection. Keep simulation and scripted cameras
+// independent of head movement, including when the same frame is drawn twice.
+static const float *trackingCamera;
+static const float *spriteCamera;
+static const CabinGlass *cabin;
+static const float *steering;
+static uint32_t flareFrame;
+
+const float *quest_sprite_camera(void) {
+    return spriteCamera;
+}
+
+// I3D_lensflare draws one local glow at 0x1000a2cc or a sequence of
+// lens reflections at 0x1000a9fe. The first argument is its scene node.
+extern void __real_recomp_ls3df_10009890(void);
+void __wrap_recomp_ls3df_10009890(void) {
+    uint32_t previous = flareFrame;
+    flareFrame = MEM32(g_esp + 4);
+    __real_recomp_ls3df_10009890();
+    flareFrame = previous;
+}
+
+uint32_t quest_flare_count(void) {
+    return flareFrame ? MEM32(flareFrame + 0x264) : 0;
+}
+
+int quest_flare_uniforms(int matrix, const void *vertices, const float projection[16],
+                         unsigned width, unsigned height) {
+    // Only a local glow has one quad centred on the light.
+    if (!trackingCamera || quest_flare_count() != 1) return 0;
+    const ScreenVertex *v = vertices;
+    float source[3], m[2][16];
+    memcpy(source,hle_ptr(flareFrame+0x40),sizeof source);
+    if (!flare_projection(m,tracked,views,trackingCamera,source,projection,
+                          .5f*(v[0].x+v[3].x),.5f*(v[0].y+v[3].y),width,height)) return 0;
+    glUniformMatrix4fv(matrix,2,GL_FALSE,&m[0][0]);
+    return 1;
+}
+
+int quest_steering_matrix(const float world[16]) {
+    return steering && !memcmp(world,steering,3*sizeof(float)) &&
+           !memcmp(world+12,steering+12,3*sizeof(float));
+}
+
+// Game 1.2 builds the vehicle's deformation list at 0x4c0570. Each
+// 0x34-byte entry points at a visual, with its kind at +0xc (0x4d1b74,
+// 0x4d1c35). The game hides the roof at 0x42bae6 when the top is down.
+static void cabin_parts(CabinGlass *glass, uint32_t car) {
+    uint32_t first = MEM32(car+0x70+0x218), end = MEM32(car+0x70+0x21c);
+    if (!first || end <= first || (end-first)%0x34) return;
+    for (uint32_t p=first; p<end; p+=0x34) {
+        unsigned kind = MEM16(p+0xc);
+        if (kind != DEFORM_GLASS && kind != DEFORM_ROOF) continue;
+        uint32_t node = MEM32(p);
+        if (node) cabin_part(glass,kind,MEM32(node+0xac)&1,hle_ptr(node+0x10));
+    }
+}
+
+float quest_glass_opacity(const float world[16]) {
+    float opacity = glass_opacity(cabin,world);
+    static unsigned count;
+    if (test && opacity < 1.f && count++ % 360 == 0)
+        fprintf(stderr,"[glass] cabin opacity x%.2f\n",opacity);
+    return opacity;
+}
+extern void __real_recomp_ls3df_10062030(void);
+static void camera_call(uint32_t camera, uint32_t method) {
+    uint32_t saved = g_ecx;
+    g_ecx = camera;
+    hle_call_guest(method, 0, NULL);
+    g_ecx = saved;
+}
+
+static void frame_matrix(uint32_t node, float world[16]) {
+    if (!(MEM32(node + 0xac) & 0x20)) camera_call(node, 0x1001c7d0);
+    memcpy(world, hle_ptr(node + 0x10), 16*sizeof(float));
+}
+
+// Resolve the current model each frame. Mission changes and entering a
+// vehicle can replace both the model and its parent.
+static uint32_t player_pov(uint32_t camera, float base[16], float actor[16], int rendering) {
+    uint32_t game = player_game();
+    if (!game || MEM32(game + 0x50) != camera || fam_cutscene_playing()) return 0;
+    uint32_t player = MEM32(game + 0xe4);
+    if (!player || MEM32(game + 0x54) != player) return 0;
+    uint32_t model = MEM32(player + 0x68), car = MEM32(player + 0x98);
+    uint32_t attached = MEM32(game + 0x58);
+    if (!model) return 0;
+    if (fam_touch_mode() == TOUCH_GUNNER) {
+        uint32_t parent = MEM32(game + 0x4c);
+        if (!parent || MEM32(camera + 0x120) != parent) return 0;
+        float truck[16];
+        frame_matrix(parent, truck);
+        gunner_view(base, truck, thirdPerson);
+        if (thirdPerson) return 0;
+        frame_matrix(model, actor);
+        return model;
+    }
+    if ((car && car != attached) || (attached && MEM32(attached + 0x10) != 4)) return 0;
+    uint32_t animation = MEM32(player + 0x70);
+    enum PlayerView view = player_view(MEM32(game + 0x5c), car != 0, attached != 0,
+                                       cockpit, thirdPerson, animation);
+    if (rendering) {
+        int outside = door.exterior;
+        door_view(&door, view, SDL_GetTicks(), base);
+        if (test && outside != door.exterior)
+            fprintf(stderr, "[pov] door %s fade %.2f animation %#x\n",
+                    door.exterior ? "third person" : "return", door.opacity, animation);
+    }
+    if (door.exterior || view == NATIVE_VIEW || view == THROUGH_DOOR) return 0;
+
+    frame_matrix(model, actor);
+    // G_Player caches the animated "base" frame at 0x5940fd.
+    uint32_t pelvis = MEM32(player + 0xab4);
+    float hips = view == WALKING ? 1.07f : .90f;
+    if (pelvis) {
+        float bone[16], delta[3];
+        frame_matrix(pelvis, bone);
+        for (int i=0; i<3; ++i) delta[i] = bone[12+i] - actor[12+i];
+        float height = dot3(delta, actor+4);
+        if (height > .15f && height < 1.4f) hips = height;
+    }
+    if (view == SEATED) {
+        uint32_t chassis = MEM32(car + 0x68);
+        if (!chassis) return 0;
+        float vehicle[16];
+        frame_matrix(chassis, vehicle);
+        seated_view(base, vehicle, actor, hips, fam_car_glance());
+    } else {
+        walking_view(base, actor, hips);
+        float direction[3];
+        memcpy(direction, hle_ptr(player + 0x30), sizeof direction);
+        base[9] = 0; // Head pitch is entirely physical, including during recoil.
+        face_player(base, direction);
+        walking_origin(base, actor, base+8, bodyYaw);
+    }
+    if (test) {
+        static unsigned count;
+        static enum PlayerView previous;
+        if (previous != view || count++ % 120 == 0) {
+            fprintf(stderr, "[pov] %s height %.2f m, side %d\n",
+                    view == SEATED ? "cabin" : "foot",
+                    base[13]-actor[13], fam_car_glance());
+            previous = view;
+        }
+    }
+    return model;
+}
+
+static XrPosef tracking_origin(void) {
+    if (!levelTest) return anchor;
+    XrPosef pose = tracked;
+    if (rollTest) {
+        XrQuaternionf q=pose.orientation;
+        float c=cosf(rollTest*.008726646f), s=sinf(rollTest*.008726646f);
+        pose.orientation=(XrQuaternionf){q.x*c-q.y*s,q.y*c+q.x*s,q.z*c-q.w*s,q.w*c+q.z*s};
+    }
+    pose = yaw_origin(pose, turnTest * .017453293f);
+    XrQuaternionf q = pose.orientation;
+    float c=cosf(tiltTest*.008726646f), s=sinf(tiltTest*.008726646f);
+    pose.orientation=(XrQuaternionf){q.x*c+q.w*s,q.y*c+q.z*s,q.z*c-q.y*s,q.w*c-q.x*s};
+    return pose;
+}
+
+static XrPosef view_origin(void) {
+    return quest_first_person() ? yaw_origin(tracking_origin(), -bodyYaw) : tracking_origin();
+}
+
+// Debug input uses the recentered tracking space so turning the headset
+// leaves the virtual controller still, just like a stationary Touch.
+static int right_pose(XrPosef *out) {
+    if (!handTest) {
+        if (handValid) *out = hand;
+        return handValid;
+    }
+    if (handTest < 0) return 0;
+    XrPosef origin = inSeries ? seriesOrigin : tracking_origin();
+    float a[3][3];
+    axes(origin.orientation, a);
+    float reach = .38f + testReach, side = .19f + testSide;
+    origin.position.x += side*a[0][0]-.16f*a[1][0]-reach*a[2][0];
+    origin.position.y += side*a[0][1]-.16f*a[1][1]-reach*a[2][1];
+    origin.position.z += side*a[0][2]-.16f*a[1][2]-reach*a[2][2];
+    *out = yaw_origin(origin, -testYaw*.017453293f);
+    XrQuaternionf q = out->orientation;
+    float c=cosf(testPitch*.008726646f), s=sinf(testPitch*.008726646f);
+    out->orientation = (XrQuaternionf){q.x*c+q.w*s,q.y*c+q.z*s,q.z*c-q.y*s,q.w*c-q.x*s};
+    return 1;
+}
+
+int quest_character_view(void) {
+    if (!stereo || door.exterior) return 0;
+    enum TouchMode mode = fam_touch_mode();
+    if (mode != TOUCH_FOOT && mode != TOUCH_GUNNER) return 0;
+    uint32_t game = player_game();
+    uint32_t player = game ? MEM32(game + 0xe4) : 0;
+    if (!player || MEM32(game + 0x54) != player) return 0;
+    if (mode == TOUCH_GUNNER) return 1;
+    // Input and the player tick can run before the first exterior draw.
+    return MEM32(game + 0x5c) == WALK_VIEW && !MEM32(game + 0x58) &&
+           !vehicle_transition(MEM32(player + 0x70));
+}
+
+int quest_first_person(void) {
+    return !thirdPerson && quest_character_view();
+}
+
+static void swing_control(int walking, float *trigger, float dt) {
+    uint32_t player = walking ? MEM32(player_game()+0xe4) : 0;
+    XrPosef pose;
+    if (!player || MEM8(player+0xada) || MEM32(player+0x6f8) || MEM32(player+0x700)) {
+        swing = (Swing){0};
+        return;
+    }
+    uint32_t kind = MEM32(player+0x1e8), action = MEM32(player+0x40c);
+    enum SwingPhase phase = swing_phase(action,MEM32(player+0x234));
+    int valid = (handTest || handTracked) && right_pose(&pose);
+    int previous = swing.pulse>0;
+    int button = *trigger*32767.f>FAM_TRIGGER_ON;
+    if (swing_input(&swing,kind,valid ? &pose : NULL,tracked.orientation,dt,phase,button)) {
+        if (test && !previous) fprintf(stderr,"[touch] %s\n",kind==ITEM_KNUCKLES ? "punch" : "swing");
+        *trigger = 1;
+    }
+}
+
+static int equipped(uint32_t player) {
+    uint32_t kind = MEM32(player+0x1e8);
+    return kind >= 1 && kind <= 3 && !MEM8(player+0xada) &&
+           !MEM32(player+0x6f8) && !MEM32(player+0x700);
+}
+
+int quest_block_fire(void) {
+    XrPosef pose;
+    return quest_first_person() && equipped(MEM32(player_game()+0xe4)) && !right_pose(&pose);
+}
+
+// Game 1.2 draws the two cinema bars at 0x5fb505 and the sight at 0x5fc213.
+// Suppress only those passes, preserving subtitles and the script's HUD state.
+extern void __real_recomp_game_005FB060(void);
+static uint32_t hudFlags;
+uint32_t quest_hud_flags(void) { return hudFlags; }
+int quest_dashboard(void) { return dash.ready && fam_touch_mode()==TOUCH_CAR; }
+void __wrap_recomp_game_005FB060(void) {
+    const uint32_t hud = 0x6bf980, flags = hud + 0x40a4, sight = 0x20, bars = 0x4000;
+    if (g_ecx != hud || (!stereo && display.crosshair)) {
+        __real_recomp_game_005FB060();
+        return;
+    }
+    int vrSight = stereo && quest_first_person();
+    uint32_t hidden = MEM32(flags) & ((stereo ? bars : 0) | (vrSight || !display.crosshair ? sight : 0));
+    if (display.crosshair && vrSight && (hidden & sight) &&
+        !(MEM32(flags) & 0x801) && !(MEM32(player_game() + 0x64) & 8)) {
+        float spread;
+        memcpy(&spread, hle_ptr(hud + 0x423c), sizeof spread);
+        reticleGap = fminf(14.f, fmaxf(4.f, spread * 4.5f));
+        reticleVisible = 1;
+    }
+    MEM32(flags) &= ~hidden;
+    hudFlags = stereo ? MEM32(flags) : 0;
+    __real_recomp_game_005FB060();
+    hudFlags = 0;
+    MEM32(flags) |= hidden;
+}
+
+// Game 1.2 limits each shot to the first static hit (0x5a8ccd), then
+// checks moving objects along the surviving segment (0x5a9357). Use the
+// same collision queries without spawning a bullet or sampling spread.
+static float sight_distance(uint32_t player, const float aim[16], float barrel) {
+    uint32_t saved = g_ecx;
+    g_ecx = player + 0x480;
+    uint32_t weapon = hle_call_guest(0x607b80,0,NULL);
+    g_ecx = saved;
+    if (!weapon) return 0;
+    float range;
+    memcpy(&range,hle_ptr(weapon+0x74),sizeof range); // 0x585644
+    if (!(range > 0) || !isfinite(range)) return 0;
+
+    uint32_t mark = hle_scratch_mark();
+    uint32_t from = hle_scratch(3*sizeof(float)), dir = hle_scratch(3*sizeof(float));
+    uint32_t hit = hle_scratch(3*sizeof(float));
+    float *start=hle_ptr(from), *segment=hle_ptr(dir), *point=hle_ptr(hit);
+    for (int i=0; i<3; ++i) {
+        start[i]=aim[12+i]+barrel*aim[8+i];
+        segment[i]=range*aim[8+i];
+    }
+    const uint32_t collision=0x647f48;
+    g_ecx=collision;
+    uint32_t wall=hle_call_guest(0x5c74d0,5,(uint32_t[]){from,dir,hit,0,0x600000});
+    if (wall)
+        for (int i=0; i<3; ++i) segment[i]=point[i]-start[i];
+
+    // Exclude the shooter's own volumes as at 0x5a92e1. The engine's
+    // filter is shared, so restore even an existing exclusion list.
+    uint32_t filter[4];
+    memcpy(filter,hle_ptr(collision+0x2b0),sizeof filter);
+    uint32_t volumes=MEM32(player+0x688), count=MEM32(player+0x690);
+    hle_call_guest(0x5c3d60,3,(uint32_t[]){volumes,count,0});
+    uint32_t moving=hle_call_guest(0x5c8440,5,(uint32_t[]){from,dir,hit,0,1});
+    memcpy(hle_ptr(collision+0x2b0),filter,sizeof filter);
+    g_ecx=saved;
+    if (moving)
+        for (int i=0; i<3; ++i) segment[i]=point[i]-start[i];
+    float distance=barrel+dot3(segment,aim+8);
+    hle_scratch_release(mark);
+    if (test) {
+        static unsigned frames;
+        if (testShot || frames++ % 72 == 0)
+            fprintf(stderr,"[sight] %s depth %.3f m, muzzle %.3f m, range %.1f m\n",
+                    moving ? "dynamic" : wall ? "static" : "clear",distance,barrel,range);
+    }
+    return distance;
+}
+
+// Rotate only the four strokes about their projected centre. gl_PointCoord
+// runs down the screen. A 40-unit point holds 60 design units at 2/3 scale.
+static GLuint reticle_program(void) {
+    const char *vs =
+        "#version 300 es\n#extension GL_OVR_multiview2 : require\n"
+        "layout(num_views=2) in; uniform vec2 center[2]; uniform highp vec2 extent;"
+        "uniform vec2 horizonUp[2]; flat out vec2 up;"
+        "void main(){gl_Position=vec4(center[gl_ViewID_OVR],0.,1.);"
+        "up=horizonUp[gl_ViewID_OVR];"
+        "gl_PointSize=40.*max(extent.x,extent.y)/1440.;}";
+    const char *fs =
+        "#version 300 es\nprecision mediump float;out vec4 color;"
+        "uniform float gap; uniform highp vec2 extent; flat in vec2 up;"
+        "void main(){vec2 d=(gl_PointCoord-.5)*vec2(60.,-60.)*max(extent.x,extent.y)/extent;"
+        "vec2 p=abs(vec2(dot(d,vec2(up.y,-up.x)),dot(d,up)));"
+        "float along=max(p.x,p.y),across=min(p.x,p.y);"
+        "float edge=max(across-1.,abs(along-gap-5.5)-5.5);"
+        "if(edge>1.5)discard;"
+        "color=vec4(vec3(mix(1.,.02,smoothstep(-.5,.5,edge))),1.-smoothstep(.5,1.5,edge));}";
+    return quest_program(vs, fs, "reticle");
+}
+
+unsigned quest_program(const char *vs, const char *fs, const char *name) {
+    GLuint p = glCreateProgram();
+    for (int i=0; i<2; ++i) {
+        GLuint shader = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
+        glShaderSource(shader, 1, i ? &fs : &vs, NULL);
+        glCompileShader(shader);
+        glAttachShader(p, shader);
+        glDeleteShader(shader);
+    }
+    glLinkProgram(p);
+    GLint linked;
+    glGetProgramiv(p, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        char log[256] = {0};
+        glGetProgramInfoLog(p, sizeof log, NULL, log);
+        fprintf(stderr, "[xr] %s: %s\n", name, log);
+        glDeleteProgram(p);
+        return 0;
+    }
+    return p;
+}
+
+// Compare the game's shot vector with the actual GL crosshair in each
+// eye. Sample the ray in the plane of this frame's HUD marker.
+static void check_reticle(XrPosef pointer, const float center[4]) {
+    float aim[16], d[3], localPoint[3];
+    const float *ray=testRay+3;
+    tracked_camera(aim,testCamera,tracked,pointer);
+    float forward=dot3(ray,aim+8);
+    if (!(forward>0)) {
+        fprintf(stderr,"[sight] shot points away from marker\n");
+        return;
+    }
+    for (int i=0;i<3;i++) d[i]=aim[12+i]-testRay[i];
+    float t=(reticleDepth+dot3(d,aim+8))/forward;
+    for (int i=0;i<3;i++) d[i]=testRay[i]-testCamera[12+i]+t*ray[i];
+    for (int i=0;i<3;i++) localPoint[i]=dot3(testCamera+4*i,d);
+    for (int eye=0;eye<2;eye++) {
+        float m[16], clip[4];
+        eye_projection(m,tracked,&views[eye],(const float[16]){0});
+        for (int i=0;i<4;i++)
+            clip[i]=m[i]*localPoint[0]+m[i+4]*localPoint[1]+m[i+8]*localPoint[2]+m[i+12];
+        float x=center[eye*2], y=center[eye*2+1];
+        fprintf(stderr,"[sight] eye %d center %.2f %.2f delta %.2f %.2f px\n",eye,
+                (1+x)*quest_width*.5f,(1-y)*quest_height*.5f,
+                (clip[0]/clip[3]-x)*quest_width*.5f,(y-clip[1]/clip[3])*quest_height*.5f);
+    }
+}
+
+static void draw_reticle(void) {
+    XrPosef pointer;
+    if (!right_pose(&pointer)) return;
+    uint32_t player = MEM32(player_game() + 0xe4);
+    if (!equipped(player)) return;
+    static GLuint program;
+    static GLint center = -1, gap = -1, extent = -1, horizonUp = -1;
+    static int initialized;
+    if (!initialized) {
+        initialized = 1;
+        program = reticle_program();
+        if (!program) return;
+        center = glGetUniformLocation(program, "center");
+        horizonUp = glGetUniformLocation(program, "horizonUp");
+        gap = glGetUniformLocation(program, "gap");
+        extent = glGetUniformLocation(program, "extent");
+    }
+    if (!program) return;
+    float pos[4], up[4];
+    XrPosef origin=tracking_origin();
+    for (int i=0; i<2; ++i) {
+        if (!reticle_center(pos+2*i, pointer, &views[i], reticleDepth)) return;
+        reticle_up(up+2*i,origin,&views[i]);
+    }
+    if (testShot) check_reticle(pointer,pos);
+    glUseProgram(program);
+    glUniform2fv(center, 2, pos);
+    glUniform2fv(horizonUp, 2, up);
+    glUniform1f(gap, reticleGap);
+    glUniform2f(extent, quest_width, quest_height);
+    glDrawArrays(GL_POINTS, 0, 1);
+}
+
+// A multiview quad for menu focus, the frame counter and the full-eye
+// transition. Sizes in clip space are half extents about the centre.
+static void draw_panel(int kind, float rect[2][4], unsigned fps) {
+    static GLuint program;
+    static GLint box, style, digits, opacity, onDash, placement;
+    static int initialized;
+    if (!initialized) {
+        initialized = 1;
+        const char *vs =
+            "#version 300 es\n#extension GL_OVR_multiview2 : require\n"
+            "layout(num_views=2) in; uniform vec4 box[2]; out vec2 uv; flat out vec2 size;"
+            "uniform bool mounted;uniform mat4 placement[2];"
+            "void main(){vec4 b=box[gl_ViewID_OVR];"
+            "vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.;"
+            "gl_Position=mounted?placement[gl_ViewID_OVR]*vec4(p,0.,1.):vec4(b.xy+b.zw*p,0.,1.);"
+            "uv=vec2(p.x,-p.y)*.5+.5;size=b.zw;}";
+        const char *fs =
+            "#version 300 es\nprecision highp float;precision highp int;"
+            "in vec2 uv;flat in vec2 size;uniform int style;uniform uint digits[7];"
+            "uniform float opacity;out vec4 color;"
+            "void main(){"
+            " if(style==2){color=vec4(0.,0.,0.,opacity);return;}"
+            " if(style==0){"
+            "   vec2 edge=min(uv,1.-uv)*size;"
+            "   float d=min(edge.x,edge.y);"
+            "   color=d<.001?vec4(.11,.04,.01,1.):vec4(1.,.63,.05,d<.0027?1.:.21);return;}"
+            " ivec2 p=ivec2(floor(uv*vec2(38.,11.)))-2;"
+            " bool lit=false;"
+            " if(p.x>=0 && p.x<34 && p.y>=0 && p.y<7 && p.x%5<4)"
+            "   lit=((digits[p.x/5] >> uint(27-4*p.y-p.x%5)) & 1u)!=0u;"
+            " color=lit?vec4(1.,.95,.78,1.):vec4(.04,.03,.02,.82);}";
+        program = quest_program(vs,fs,"overlay");
+        if (!program) return;
+        box = glGetUniformLocation(program,"box");
+        style = glGetUniformLocation(program,"style");
+        digits = glGetUniformLocation(program,"digits");
+        opacity = glGetUniformLocation(program,"opacity");
+        onDash = glGetUniformLocation(program,"mounted");
+        placement = glGetUniformLocation(program,"placement[0]");
+    }
+    if (!program) return;
+    glUseProgram(program);
+    glUniform4fv(box,2,&rect[0][0]);
+    int mounted = kind==1 && quest_dashboard();
+    glUniform1i(onDash,mounted);
+    if (mounted) {
+        float clip[2][16];
+        dash_instrument(&dash,DASH_FPS,clip);
+        glUniformMatrix4fv(placement,2,GL_FALSE,&clip[0][0]);
+    }
+    glUniform1i(style,kind);
+    if (kind==2) glUniform1f(opacity,door.opacity);
+    if (kind==1) {
+        // 4 by 7 bitmap glyphs, one hexadecimal digit per row.
+        static const GLuint numbers[] = {0x6999996,0x2622227,0x691248f,0xe11611e,0x1399f11,
+                                         0xf88e11e,0x688e996,0xf112244,0x6996996,0x6997116};
+        GLuint text[7] = {0,0,numbers[fps%10],0,0xf88e888,0xe99e888,0x788611e};
+        if (fps>=10) text[1]=numbers[fps/10%10];
+        if (fps>=100) text[0]=numbers[fps/100%10];
+        glUniform1uiv(digits,7,text);
+    }
+    glDrawArrays(GL_TRIANGLE_STRIP,0,4);
+}
+
+static void draw_overlays(void) {
+    static FrameRate rate;
+    MenuFocus focus;
+    enum TouchMode mode = fam_touch_mode();
+    int menu = mode == TOUCH_MENU && fam_menu_focus(&focus);
+    int playing = touch_playing(mode);
+    unsigned fps = playing ? frame_rate(&rate,SDL_GetTicks()) : 0;
+    if (!playing) rate = (FrameRate){0};
+    int sight = reticleVisible && quest_first_person();
+    if (frameFade || door.opacity > 0) fps = 0;
+    if (!sight && !menu && !fps && !door.opacity) return;
+
+    GLint old, viewport[4], src, dst, equation;
+    GLboolean mask[4];
+    glGetIntegerv(GL_CURRENT_PROGRAM, &old);
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+    glGetIntegerv(GL_BLEND_SRC_RGB,&src);
+    glGetIntegerv(GL_BLEND_DST_RGB,&dst);
+    glGetIntegerv(GL_BLEND_EQUATION_RGB,&equation);
+    const GLenum caps[] = {GL_DEPTH_TEST, GL_CULL_FACE, GL_STENCIL_TEST, GL_SCISSOR_TEST};
+    GLboolean enabled[4];
+    for (int i=0; i<4; ++i) {
+        enabled[i] = glIsEnabled(caps[i]);
+        if (enabled[i]) glDisable(caps[i]);
+    }
+    glViewport(0,0,quest_width,quest_height);
+    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    GLboolean blend = glIsEnabled(GL_BLEND);
+    glEnable(GL_BLEND);
+    glBlendEquation(GL_FUNC_ADD);
+    glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+    if (sight) draw_reticle();
+    if (menu) {
+        float rect[2][4];
+        menu_outline(rect[0],&focus);
+        memcpy(rect[1],rect[0],sizeof rect[0]);
+        draw_panel(0,rect,0);
+    }
+    if (fps) {
+        float plane[2][16], rect[2][4];
+        if (stereo) hud_projection(plane,tracked,views);
+        for (int i=0; i<2; ++i) {
+            rect[i][0] = stereo ? plane[i][12] : 0;
+            rect[i][1] = stereo ? plane[i][13]+.9f*plane[i][5] : .93f;
+            rect[i][2] = .092f;
+            rect[i][3] = stereo ? .0266f : .0355f;
+        }
+        draw_panel(1,rect,fps);
+    }
+    if (door.opacity > 0) {
+        float rect[2][4] = {{0,0,1,1},{0,0,1,1}};
+        draw_panel(2,rect,0);
+    }
+    glBlendEquation(equation);
+    glBlendFunc(src,dst);
+    if (!blend) glDisable(GL_BLEND);
+    glUseProgram(old);
+    glColorMask(mask[0],mask[1],mask[2],mask[3]);
+    glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);
+    for (int i=0; i<4; ++i) if (enabled[i]) glEnable(caps[i]);
+}
+
+static uint32_t pendingMuzzle;
+extern void __real_recomp_game_005A84A0(void);
+void __wrap_recomp_game_005A84A0(void) {
+    uint32_t single=0, game=player_game(), shooter=MEM32(g_esp+4);
+    int own = game && shooter && shooter==MEM32(game+0xe4);
+    int trackedShot = own && quest_first_person();
+    if (trackedShot) pendingMuzzle=MEM32(g_esp+40);
+    if (test && own && (trackedShot || fam_touch_mode() == TOUCH_GUNNER)) {
+        if (MEM32(g_esp+44)==1) single=g_ecx;
+        float *r=testRay;
+        memcpy(r,hle_ptr(g_esp+8),sizeof testRay);
+        testShot=1;
+        fprintf(stderr,"[ray] %.3f %.3f %.3f | %.3f %.3f %.3f\n",r[0],r[1],r[2],r[3],r[4],r[5]);
+    }
+    __real_recomp_game_005A84A0();
+    // Compare against the actual queued segment before the simulation
+    // advances it. A shotgun has a separate, randomized record per pellet.
+    if (single && MEM32(single+0x1dc)>MEM32(single+0x1d8)) {
+        uint32_t shot=MEM32(single+0x1dc)-0x5c;
+        const float *segment=hle_ptr(shot+0xc);
+        fprintf(stderr,"[ray] queued %.3f m from muzzle, static hit %d\n",
+                sqrtf(dot3(segment,segment)),MEM8(shot+0x50));
+    }
+}
+
+// Invalidate world bounds (0x100, built at 0x1001cf90) as well as
+// descendant transforms on both sides of the temporary root override.
+// Otherwise small attachments are culled at the animated hand by the hip.
+static void dirty_children(uint32_t root) {
+    MEM32(root+0xac) &= ~0x100u;
+    if (MEM32(root+0x110)==1 && !(MEM32(root+0x1d8)&0x40))
+        MEM32(root+0x1d8) &= ~0x40000u;
+    for (uint32_t n=MEM32(root+0x124); n; n=MEM32(n+0x12c)) {
+        MEM32(n+0xac) &= ~0x20u;
+        dirty_children(n);
+    }
+}
+
+typedef struct {
+    uint32_t root;
+    float saved[16];
+    float barrel;
+} HeldModel;
+
+static HeldModel place_model(uint32_t root, uint32_t end, const float pointer[16]) {
+    HeldModel model = {.root=root};
+    frame_matrix(root, model.saved);
+    float moved[16];
+    if (end) {
+        float node[16];
+        frame_matrix(end, node);
+        model.barrel = held_pose(moved, pointer, model.saved, node);
+        pointer = moved;
+    }
+    memcpy(hle_ptr(root+0x10), pointer, sizeof model.saved);
+    dirty_children(root);
+    return model;
+}
+
+static HeldModel place_item(uint32_t player, const float pointer[16]) {
+    uint32_t root = MEM32(player+0x564), end = MEM32(player+0x210);
+    if (!root || !end || !equipped(player) || !MEM8(player+0x1e5)) return (HeldModel){0};
+    return place_model(root,end,pointer);
+}
+
+// Preserve animation only in the render pass. The game still owns the
+// release event, inventory and the separate object in flight.
+static void animate_item(uint32_t player, uint32_t root, const float actor[16],
+                         const float view[16], float pose[16]) {
+    static uint32_t lastRoot, lastKind, lastTick;
+    static float weight, ready;
+    uint32_t kind = MEM32(player+0x1e8), action = MEM32(player+0x40c);
+    int melee = swing_item(kind) || kind==ITEM_KNUCKLES;
+    if (!melee && kind!=ITEM_THROWABLE) return;
+    uint32_t now = MEM32(player_game()+0x2b0c);
+    uint32_t elapsed = now-lastTick;
+    if (root!=lastRoot || kind!=lastKind || elapsed>120) weight = ready = 0;
+    lastRoot=root;
+    lastKind=kind;
+    lastTick=now;
+    if (melee && swing.physical) {
+        weight = ready = 0;
+        return;
+    }
+    if (kind==ITEM_KNUCKLES) {
+        ready = MEM8(player+0x1ec) ? fminf(1.f,ready+elapsed/120.f) : fmaxf(0,ready-elapsed/130.f);
+        if (ready>0) punch_ready(pose,view,ready);
+    }
+    int active;
+    if (melee) {
+        // The bat stays at the hip until the windup starts at 0x583807.
+        // A tap skips it and goes straight to the actual swing.
+        int winding = kind==ITEM_BAT && MEM8(player+0x1ec) && MEM8(player+0x224);
+        active = winding || swing_phase(action,MEM32(player+0x234))==SWING_RECOVERY;
+    } else {
+        // 0x58387b clears the windup even on a cancelled throw.
+        active = MEM8(player+0x21c) || action==ACTION_THROW;
+    }
+    weight = active ? fminf(1.f,weight+elapsed/80.f) : fmaxf(0.f,weight-elapsed/130.f);
+    if (weight>0) {
+        float native[16];
+        frame_matrix(root,native);
+        if (melee) melee_pose(pose,actor,native,kind,weight);
+        else throw_arc(pose,actor,native,weight);
+    }
+}
+
+static void restore_item(HeldModel model) {
+    if (model.root) {
+        memcpy(hle_ptr(model.root+0x10), model.saved, sizeof model.saved);
+        dirty_children(model.root);
+    }
+}
+
+// The effect manager (0x5a5f07) emits the flash and smoke after the
+// player tick has restored the animated weapon. Resolve the tracked pose
+// again here because the truck may have moved since the shot.
+static HeldModel place_emitter(uint32_t muzzle) {
+    if (!quest_first_person()) return (HeldModel){0};
+    uint32_t game = player_game(), player = MEM32(game+0xe4), cam = MEM32(game+0x50);
+    XrPosef pose;
+    if (!cam || MEM32(player+0x210)!=muzzle || !right_pose(&pose)) return (HeldModel){0};
+    float base[16], actor[16], pointer[16];
+    frame_matrix(cam,base);
+    if (!player_pov(cam,base,actor,0)) return (HeldModel){0};
+    tracked_camera(pointer,base,view_origin(),pose);
+    return place_item(player,pointer);
+}
+
+extern void __real_recomp_game_0044A0D0(void);
+void __wrap_recomp_game_0044A0D0(void) {
+    HeldModel item = pendingMuzzle ? place_emitter(pendingMuzzle) : (HeldModel){0};
+    pendingMuzzle = 0;
+    __real_recomp_game_0044A0D0();
+    restore_item(item);
+}
+
+// A temporary render submission. Never change the game's parent/child
+// links or expose the override during simulation and scripted cameras.
+static uint32_t heldVisual;
+uint32_t quest_held_model(void) { return heldVisual; }
+
+// The chase camera fades the entire actor, including attached items.
+// In first person only the item is visible. Override its instance alpha
+// during rendering, preserving material opacity and normal scene depth.
+typedef struct {
+    uint32_t node[16], alpha[16];
+    unsigned count;
+} ItemFade;
+
+static void visual_alpha(uint32_t visual, uint32_t alpha) {
+    // I3D_visual::SetAlpha also invalidates cached per-LOD vertex colours.
+    const uint32_t args[] = {visual,alpha};
+    hle_call_guest(0x10037dd0,2,args);
+}
+
+static void keep_item_visible(ItemFade *saved, uint32_t node) {
+    if (MEM32(node+0x110)==1 && MEM32(node+0x1e0) &&
+        MEM32(node+0x214)!=0x3f800000 && saved->count<SDL_arraysize(saved->node)) {
+        unsigned i=saved->count++;
+        saved->node[i]=node;
+        saved->alpha[i]=MEM32(node+0x214);
+        visual_alpha(node,0x3f800000);
+    }
+    for (uint32_t n=MEM32(node+0x124); n; n=MEM32(n+0x12c))
+        keep_item_visible(saved,n);
+}
+
+// Both on-foot views use the same analog speed. In third person the
+// game's camera and player tick determine the heading.
+static void analog_velocity(uint32_t player) {
+    if (fam_analog_walk() && MEM32(player+0x40c) == 2 && !MEM32(player+0x98) &&
+        (touch.walk_x || touch.walk_y)) {
+        float velocity[3], direction[3];
+        memcpy(direction, hle_ptr(player+0x30), sizeof direction);
+        memcpy(velocity, hle_ptr(player+0x420), sizeof velocity);
+        walk_velocity(velocity, direction, touch.walk_x, touch.walk_y);
+        memcpy(hle_ptr(player+0x420), velocity, sizeof velocity);
+    }
+}
+
+static void keep_weapon_ready(uint32_t player) {
+    uint32_t action = MEM32(player + 0x40c);
+    if (action != 1 && action != 2 && action != 9) return;
+    // At 0x573ba8 a second idle timer starts poses 2..4. The first
+    // trigger would then just cancel the pose at 0x584d6d. Return
+    // through the game's normal animation path before the player fires.
+    int32_t idle = (int32_t)MEM32(player + 0x590);
+    if (idle >= 0 && idle < 1000) MEM32(player + 0x590) = 1000;
+    if (MEM8(player + 0x580)) hle_call_guest(0x57e980, 0, NULL);
+    // Keep the native ready pose. Without this 0x58361e consumes a
+    // short trigger click to raise the arms, then lowers them after 3s.
+    if (!MEM8(player + 0x1e5)) {
+        const uint32_t on = 1;
+        hle_call_guest(0x57f830, 1, &on);
+    }
+    MEM32(player + 0xad4) = 3000;
+}
+
+// The player tick samples the scene camera for the aim ray. Supply the
+// controller pose here only. Rendering and locomotion use the headset.
+extern void __real_recomp_game_005937B0(void);
+void __wrap_recomp_game_005937B0(void) {
+    uint32_t game = player_game(), player = g_ecx;
+    uint32_t cam = game ? MEM32(game + 0x50) : 0;
+    float original[16], base[16], actor[16], aim[16];
+    if (!cam || !quest_character_view() || player != MEM32(game + 0xe4) ||
+        MEM8(player + 0xada) || !MEM8(player + 0x5d) || MEM32(player + 0x9c)) {
+        __real_recomp_game_005937B0();
+        return;
+    }
+    int gunner = fam_touch_mode() == TOUCH_GUNNER;
+    if (thirdPerson) {
+        if (gunner && equipped(player)) keep_weapon_ready(player);
+        __real_recomp_game_005937B0();
+        analog_velocity(player);
+        return;
+    }
+    // 0x58ff7d applies mouse yaw to the on-foot heading. The gunner's
+    // heading is local to the truck. Only the view follows the headset.
+    float yaw = gunner ? 0 : head_yaw(tracking_origin(), tracked, bodyYaw);
+    float direction[3];
+    memcpy(direction, hle_ptr(player + 0x30), sizeof direction);
+    if (!gunner && (yaw != bodyYaw || pendingTurn)) {
+        turn_player(direction, yaw - bodyYaw + pendingTurn*.7853981634f);
+        memcpy(hle_ptr(player + 0x30), direction, sizeof direction);
+        if (test && pendingTurn) fprintf(stderr,"[snap] %d degrees heading %.3f %.3f\n",
+                                         pendingTurn*45, direction[0], direction[2]);
+        pendingTurn = 0;
+    }
+    bodyYaw = yaw;
+    frame_matrix(cam, original);
+    memcpy(base, original, sizeof base);
+    if (!player_pov(cam, base, actor, 0)) {
+        __real_recomp_game_005937B0();
+        return;
+    }
+    XrPosef pointer;
+    int ranged = equipped(player);
+    int fromHand = (ranged || MEM32(player+0x1e8)==ITEM_THROWABLE) && right_pose(&pointer);
+    int pointing = fromHand && ranged;
+    tracked_camera(aim, base, view_origin(), fromHand ? pointer : tracked);
+    if (ranged) keep_weapon_ready(player);
+    HeldModel item = pointing ? place_item(player, aim) : (HeldModel){0};
+    uint8_t freeAngle = MEM8(player+0x1ed);
+    if (pointing) MEM8(player+0x1ed) = 1; // allow aim outside the body's forward half at 0x5851cd
+    memcpy(hle_ptr(cam + 0x10), aim, sizeof aim);
+    __real_recomp_game_005937B0();
+    if (pointing) MEM8(player+0x1ed) = freeAngle;
+    if (item.root && item.root == MEM32(player+0x564)) restore_item(item);
+    analog_velocity(player);
+    if (!memcmp(hle_ptr(cam + 0x10), aim, sizeof aim))
+        memcpy(hle_ptr(cam + 0x10), original, sizeof original);
+    if (test) {
+        static uint32_t last, frame, lastAction;
+        uint32_t ammo = MEM32(player + 0x4a4);
+        int fire = MEM8(player + 0x1ec);
+        uint32_t now = (ammo << 1) | !!fire;
+        uint32_t current = MEM32(player+0x40c);
+        if (last != now || current != lastAction || frame++ % 90 == 0) {
+            fprintf(stderr, "[fps] rt %d ammo %u position %.2f %.2f heading %.2f %.2f aim %.2f %.2f %.2f tick %u item %u action %u\n",
+                    fire, ammo, actor[12], actor[14], direction[0], direction[2],
+                    aim[8], aim[9], aim[10], SDL_GetTicks(), MEM32(player+0x1e8), current);
+            last = now;
+            lastAction = current;
+        }
+    }
+}
+
+void __wrap_recomp_ls3df_10062030(void) {
+    uint32_t scene = MEM32(g_esp + 8);
+    uint32_t cam = scene ? MEM32(scene + 0x17c) : 0;
+    if (!stereo || trackingCamera || !cam || MEM32(cam + 0x110) != 3 || MEM8(cam + 0x15c)) {
+        __real_recomp_ls3df_10062030();
+        return;
+    }
+    float original[16], adjusted[16], base[16], actor[16];
+    frame_matrix(cam, original);
+    uint32_t fov = MEM32(cam + 0x140), aspect = MEM32(cam + 0x158);
+    uint32_t near_clip = MEM32(cam + 0x144);
+    memcpy(base, original, sizeof base);
+    uint32_t model = player_pov(cam, base, actor, 1);
+    XrPosef origin = view_origin();
+    tracked_camera(adjusted, base, origin, tracked);
+    if (test && levelTest)
+        for(int i=0;i<3;i++)
+            adjusted[12+i]+=base[i]*leanTest[0]+base[4+i]*leanTest[1]+base[8+i]*leanTest[2];
+    if (test) memcpy(testCamera,adjusted,sizeof testCamera);
+    uint32_t hidden = 0;
+    HeldModel item = {0};
+    if (model) {
+        int firstPerson = quest_first_person();
+        if (firstPerson) {
+            hidden = model;
+            // Hand props such as the ones in Molotov Party have no end frame.
+            uint32_t player = MEM32(player_game()+0xe4), root = MEM32(player+0x564);
+            if (root && MEM32(player+0x1e8) && (MEM32(root+0xac)&1)) {
+                float pointer[16];
+                XrPosef pose;
+                int valid = right_pose(&pose);
+                if (valid) {
+                    tracked_camera(pointer,base,origin,pose);
+                } else {
+                    // Visual fallback only. Never synthesize input or a reticle.
+                    memcpy(pointer,adjusted,sizeof pointer);
+                    for (int i=0; i<3; ++i)
+                        pointer[12+i] += .19f*pointer[i] - .16f*pointer[4+i] + .38f*pointer[8+i];
+                }
+                animate_item(player,root,actor,adjusted,pointer);
+                item = place_model(root,MEM32(player+0x210),pointer);
+                if (valid && display.crosshair && equipped(player))
+                    reticleDepth = sight_distance(player,pointer,item.barrel);
+            }
+        } else if (fam_car_glance() || rear_glance(adjusted,base))
+            hidden = model;
+        if (hidden && !(MEM32(hidden+0xac)&1)) hidden=0;
+        if (hidden) MEM32(hidden+0xac)&=~1u;
+        const float close = hidden || firstPerson ? .05f : driver_near(adjusted,base+12);
+        memcpy(hle_ptr(cam + 0x144), &close, 4);
+    }
+    memcpy(hle_ptr(cam + 0x10), adjusted, sizeof adjusted);
+    float wide = visibility_fov(views), square = 1.f;
+    memcpy(hle_ptr(cam + 0x140), &wide, 4);
+    memcpy(hle_ptr(cam + 0x158), &square, 4);
+    camera_call(cam, 0x1000b400); // projection
+    camera_call(cam, 0x1000ba30); // view, frustum planes, current sector
+    static int reported;
+    if (!reported) fprintf(stderr, "[xr] tracked LS3D camera, visibility %.1f degrees\n", wide*57.29578f);
+    reported = 1;
+    static unsigned calls;
+    if (test && calls++ % 180 == 0) {
+        float rel[4][3];
+        relative_pose(tracked, anchor, rel);
+        fprintf(stderr, "[xr] %s head elevation %.1f, camera forward %.2f %.2f %.2f -> %.2f %.2f %.2f, IPD %.1f mm, period %.2f ms\n",
+            levelTest ? "level" : "tracking", -asinf(fmaxf(-1.f, fminf(1.f, rel[2][1]))) * 57.29578f,
+            original[8], original[9], original[10], adjusted[8], adjusted[9], adjusted[10],
+            1000.f * hypotf(hypotf(views[1].pose.position.x - views[0].pose.position.x,
+                views[1].pose.position.y - views[0].pose.position.y),
+                views[1].pose.position.z - views[0].pose.position.z), frame.predictedDisplayPeriod * 1e-6);
+    }
+    float chassis[16], wheel[16];
+    CabinGlass glass = {.chassis=chassis};
+    if (model && MEM32(player_game()+0x5c) == CHASE_VIEW) {
+        uint32_t car = MEM32(player_game()+0x58);
+        const char *family = hle_ptr(car+0x218c);
+        frame_matrix(MEM32(car+0x68),chassis);
+        glass.open = always_open_cabin(family);
+        cabin_parts(&glass,car);
+        cabin = &glass;
+        // Game 1.2 caches SWHEEL at vehicle+0xc28 (0x4bfbeb) and
+        // animates it at 0x4e122c. Resolve it afresh for this render.
+        uint32_t sw = MEM32(car + 0x70 + 0xc28);
+        if (sw && MEM32(sw+0x110) == 1) {
+            // 0x41e361 compares this 32-byte name to vehicles.bin. Scene
+            // instance names like TomyhoAuto do not identify a model.
+            quest_select_wheel(*testVehicle ? testVehicle : family);
+            frame_matrix(sw,wheel);
+            steering = wheel;
+        }
+        dash_place(&dash,base,chassis,adjusted,steering,family);
+    }
+    // LS3D 1.2 at 0x1006236f divides the global LOD distance by the
+    // camera FOV. Compensate only for the widened visibility frustum.
+    float sceneFov, detail;
+    memcpy(&sceneFov, &fov, sizeof sceneFov);
+    memcpy(&detail, hle_ptr(0x100bfcf0), sizeof detail);
+    float adjustedDetail = detail * fmaxf(1.f, wide / fmaxf(sceneFov, 1.f));
+    if (test && calls % 360 == 1) fprintf(stderr,"[detail] fov %.3f -> %.3f lod %.2f -> %.2f\n",sceneFov,wide,detail,adjustedDetail);
+    memcpy(hle_ptr(0x100bfcf0), &adjustedDetail, sizeof adjustedDetail);
+    heldVisual = item.root;
+    ItemFade fade = {.count=0};
+    if (item.root) keep_item_visible(&fade,item.root);
+    trackingCamera = adjusted;
+    spriteCamera = fam_cutscene_playing() ? original : base;
+    __real_recomp_ls3df_10062030();
+    spriteCamera = NULL;
+    for (unsigned i=0;i<fade.count;i++) visual_alpha(fade.node[i],fade.alpha[i]);
+    memcpy(hle_ptr(0x100bfcf0), &detail, sizeof detail);
+    steering = NULL;
+    cabin = NULL;
+    trackingCamera = NULL;
+    heldVisual = 0;
+    restore_item(item);
+    if (hidden) MEM32(hidden+0xac) |= 1;
+    memcpy(hle_ptr(cam + 0x10), original, sizeof original);
+    MEM32(cam + 0x140) = fov;
+    MEM32(cam + 0x144) = near_clip;
+    MEM32(cam + 0x158) = aspect;
+    camera_call(cam, 0x1000b400);
+    camera_call(cam, 0x1000ba30);
+}
+
+int quest_fade_uniforms(int matrix, const void *vertices, unsigned width, unsigned height) {
+    if (!hud_fade(vertices, width, height)) return 0;
+    int alpha = ((const ScreenVertex *)vertices)->color >> 24;
+    if (alpha > frameFade) frameFade = alpha;
+    if (!stereo) return 0;
+    // Cancel the D3D half-pixel offset at the top and left edges. Leave
+    // the original alpha, blending and ordering relative to text intact.
+    float m[2][16] = {{0}};
+    for (int i = 0; i < 2; ++i) {
+        m[i][0] = m[i][5] = m[i][10] = m[i][15] = 1;
+        m[i][12] = -1.f/width;
+        m[i][13] = 1.f/height;
+    }
+    glUniformMatrix4fv(matrix, 2, GL_FALSE, &m[0][0]);
+    return 1;
+}
+
+int quest_view_uniforms(int matrix, int mode, const float *projection, int inset) {
+    float m[2][16] = {{0}};
+    int world = stereo && projection && projection[11] > .5f;
+    if (world) {
+        // The LS3D camera already includes the head pose. Apply only the
+        // physical per-eye offset and FOV in the vertex shader.
+        for (int i = 0; i < 2; ++i)
+            eye_projection(m[i], trackingCamera || levelTest ? tracked : anchor, &views[i], projection);
+        if (cabin && !dash.ready && dash_projection(projection)) dash_project(&dash,m);
+    } else if (inset>=DASH_RADAR && dash.ready) {
+        dash_instrument(&dash,inset,m);
+    } else if (stereo) {
+        hud_projection(m, tracked, views);
+        for (int i=0; i<2; ++i) m[i][12] += hud_offset(m[i],inset);
+    } else {
+        for (int i = 0; i < 2; ++i) m[i][0] = m[i][5] = m[i][10] = m[i][15] = 1;
+    }
+    glUniformMatrix4fv(matrix, 2, GL_FALSE, &m[0][0]);
+    glUniform1i(mode, world);
+    return world;
+}

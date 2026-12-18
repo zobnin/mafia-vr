@@ -1,9 +1,10 @@
 # Mafia VR on Quest 2 and Quest 3
 
 Experimental standalone Android ARM64 build. The game runs locally on the
-headset. Build with your installed copy of Mafia 1.2. Keep the APK private
-because it contains code translated from your binaries. No game files are
-downloaded by these scripts.
+headset. [Download the APK](https://github.com/zobnin/mafia-vr/releases/latest)
+or build it with your installed copy of Mafia 1.2. The APK contains code
+translated from the original PC binaries. You still need to import your
+own Steam game files. Keep locally built APKs private.
 
 ## Build
 
@@ -48,6 +49,10 @@ Use the same modules at build time and on the device.
 Install the APK on the headset and open **Mafia VR** under Unknown
 Sources. The first launch opens a 2D panel on Quest. Existing installations
 made with `install.sh` are detected automatically.
+
+GitHub releases and local debug builds use different signing keys. Android
+cannot install one over the other. If you switch builds, back up
+`userdata/` before uninstalling, then restore it after installation.
 
 1. Copy the installed Steam **Mafia** folder or a ZIP of that folder to
    **Download** on the headset. Either the outer `Mafia` folder or its inner

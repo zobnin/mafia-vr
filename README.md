@@ -47,7 +47,8 @@ most of the time. At night or in heavy traffic, it can drop to about **50 FPS**.
 You need your own Steam copy of **Mafia 1.2**. This repository contains no
 game files.
 
-1. [Build the Quest APK](quest/README.md#build) and install it on the headset.
+1. [Download the latest APK](https://github.com/zobnin/mafia-vr/releases/latest)
+   or [build it yourself](quest/README.md#build). Install it on the headset.
 2. Copy the installed Mafia folder or a ZIP of it to `Download` on the Quest.
    Leave about 3 GB free in addition to the source copy.
 3. Open **Mafia VR** under **Unknown Sources**. Select **Choose ZIP** or

@@ -209,8 +209,15 @@ the rim. The damage bar sits below the radar. Race time, lap times,
 position and lap count stay together on the upper-right HUD.
 
 In-engine cutscenes omit the cinema bars and fade across the entire view
-while titles and subtitles stay on the HUD plane. Local lamp glows follow
-their scene nodes with per-eye depth during gameplay and cutscenes.
+while titles and subtitles stay on the HUD plane. During the newspaper
+montages in `i04`, `15a` and `20x`, the background stays black in every
+direction. Opening the pause menu hides the papers until play resumes.
+At Salieri's, each paper appears as its animation begins. When the
+camera cuts to the bar, the stack under the table disappears and the
+newspaper in Salieri's hands stays visible.
+
+Local lamp glows follow their scene nodes with per-eye depth during
+gameplay and cutscenes.
 Sun flares fade to transparent at their circular edges so the square
 corners of the original textures no longer brighten the scene.
 The virtual screen and prerecorded videos keep their original framing.
@@ -477,7 +484,13 @@ The test also accepts `up`, `down`, `left`, `right`, `look`, `a`, `b`, `x`, `y`,
 and `move DX DY` for controller inputs and cursor movement.
 Use `turn 90` after `level` to test a rightward head turn, then `turn 0`
 to reset. `tilt 85` looks down toward the player’s feet and `tilt 0` resets
-pitch. Use `roll 25` to check the crosshair against a horizontal edge with
+pitch. In the opening of `mise15-saliery`, check both eyes between
+`[papers] start` and `[papers] end`. Look forward for one paper followed
+by two more spinning into the stack. No papers should wait at the edges.
+Use `menu` to pause. The controls should appear on black with no papers.
+Use `menu` again to resume the animation. At `turn 110` the entire view
+should be black. Return to `turn 0` to check the cut to the bar.
+Use `roll 25` to check the crosshair against a horizontal edge with
 the headset tilted, then `roll 0` to reset. `walk`, `drive`, `glance`,
 `rear` (both grips) and `duck` hold inputs longer, and
 `tap` presses the right trigger for two frames. On foot, `sidestep` taps

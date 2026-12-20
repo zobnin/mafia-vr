@@ -1091,6 +1091,98 @@ static void frame_matrix(uint32_t node, float world[16]) {
     memcpy(world, hle_ptr(node + 0x10), 16*sizeof(float));
 }
 
+// In 15a the newspapers land under the table. In i04 and 20x the
+// backdrop stays in the level while the camera cuts to another set.
+// Use the recorded camera, independent of head motion and visibility.
+enum { MAX_PAGES = 4 };
+typedef struct {
+    uint32_t pages[MAX_PAGES], stack;
+    unsigned count;
+    int shot, menu;
+} Newspapers;
+static const Newspapers *newspapers;
+
+// 15a parks two papers outside the original camera's narrow field of
+// view. Each model jumps onto the stack when its child starts spinning.
+// The model origins are up to 4 cm apart on the stack, over 30 cm off it.
+static int on_stack(uint32_t model, uint32_t stack) {
+    float delta[3];
+    for (int i=0; i<3; ++i) delta[i] = MEMF(model + 0x40 + 4*i) - MEMF(stack + 0x40 + 4*i);
+    return dot3(delta,delta) < .1f*.1f;
+}
+
+static Newspapers newspaper_scene(const float camera[16]) {
+    static const char *const bar[MAX_PAGES] = {
+        "FMVnoviny_slozene5.Base", "FMVnoviny_slozene4.Base", "FMVnoviny_slozene2.Base"
+    };
+    static const char *const interlude[MAX_PAGES] = {"FMV nov_I4.Base"};
+    static const char *const ending[MAX_PAGES] = {
+        "FMV noviny_1.Base", "FMV noviny_2.Base", "FMV noviny_3.Base", "FMV noviny_4.Base"
+    };
+    Newspapers set = {0};
+    uint32_t box = fam_find_frame("FMVBox-cerny");
+    const char *const *names = bar;
+    if (!box) {
+        box = fam_find_frame("FMV Box-cerny");
+        if (!box) return set;
+        names = fam_find_frame(interlude[0]) ? interlude : ending;
+    }
+    for (unsigned i=0; i<MAX_PAGES && names[i]; ++i) {
+        uint32_t page = fam_find_frame(names[i]);
+        if (!page || MEM32(page + 0x110) != 1) continue;
+        if (names == bar && i == 0) set.stack = MEM32(page + 0x120);
+        set.pages[set.count++] = page;
+    }
+    if (set.count && (MEM32(box + 0xac) & 1)) {
+        float world[16], delta[3];
+        frame_matrix(box, world);
+        for (int i=0; i<3; ++i) delta[i] = camera[12+i] - world[12+i];
+        // All three recorded cameras are within 6.5 model units of the
+        // box pivot. The bar uses a scaled-down copy of the same box.
+        set.shot = dot3(delta,delta) < 6.5f*6.5f*dot3(world,world);
+        set.menu = MEM32(0x6bd890) != 0; // GM_Menu::activeMenuWindow
+    }
+    return set;
+}
+
+int quest_newspaper_shot(void) {
+    return newspapers && newspapers->shot;
+}
+
+int quest_hide_newspaper_draw(const float world[16], int screen) {
+    if (!newspapers) return 0;
+    // Pause draws its controls inside the same LS3D pass as the frozen shot.
+    if (newspapers->shot && newspapers->menu) return !screen;
+    // Keep only the montage during the shot, then hide those same
+    // pages. The handheld paper and table prop have separate visuals.
+    if (!screen) {
+        for (unsigned i=0; i<newspapers->count; ++i) {
+            // LS3D updates the matrix during culling. In 20x a disabled
+            // model can still have the same identity matrix as the sky.
+            uint32_t page = newspapers->pages[i], model = MEM32(page + 0x120);
+            if ((MEM32(page + 0xac) & 0x21) != 0x21 || !model || !(MEM32(model + 0xac) & 1))
+                continue;
+            if (!memcmp(world, hle_ptr(page + 0x10), 16*sizeof(float)))
+                return !newspapers->shot || (newspapers->stack && !on_stack(model,newspapers->stack));
+        }
+    }
+    return newspapers->shot;
+}
+
+static void render_cutscene(const float camera[16]) {
+    Newspapers papers = newspaper_scene(camera);
+    newspapers = papers.count ? &papers : NULL;
+    if (test) {
+        static int last;
+        if (last != papers.shot)
+            fprintf(stderr,"[papers] %s, %u pages at %.2f %.2f %.2f\n",
+                    papers.shot ? "start" : "end",papers.count,camera[12],camera[13],camera[14]);
+        last = papers.shot;
+    }
+    __real_recomp_ls3df_10062030();
+    newspapers = NULL;
+}
+
 // In Carlo's apartment person_playanim (0x585e80) leaves the walking
 // pose at +0x70 alone. Action 4 uses a motion track indexed at +0xe8
 // (0x573b39). The door script unlocks early and the window script
@@ -1989,12 +2081,20 @@ void __wrap_recomp_game_005937B0(void) {
 void __wrap_recomp_ls3df_10062030(void) {
     uint32_t scene = MEM32(g_esp + 8);
     uint32_t cam = scene ? MEM32(scene + 0x17c) : 0;
-    if (!stereo || trackingCamera || !cam || MEM32(cam + 0x110) != 3 || MEM8(cam + 0x15c)) {
+    int cutscene = fam_cutscene_playing();
+    if ((!stereo && (display.flat || !cutscene)) || trackingCamera || newspapers ||
+        !cam || MEM32(cam + 0x110) != 3 || MEM8(cam + 0x15c)) {
         __real_recomp_ls3df_10062030();
         return;
     }
     float original[16], adjusted[16], base[16], actor[16];
     frame_matrix(cam, original);
+    // Recordings without a player run on the panel even in VR. Keep
+    // their original projection and apply the same backdrop there.
+    if (!stereo) {
+        render_cutscene(original);
+        return;
+    }
     uint32_t fov = MEM32(cam + 0x140), aspect = MEM32(cam + 0x158);
     uint32_t near_clip = MEM32(cam + 0x144);
     memcpy(base, original, sizeof base);
@@ -2091,8 +2191,9 @@ void __wrap_recomp_ls3df_10062030(void) {
     ItemFade fade = {.count=0};
     if (item.root) keep_item_visible(&fade,item.root);
     trackingCamera = adjusted;
-    spriteCamera = fam_cutscene_playing() ? original : base;
-    __real_recomp_ls3df_10062030();
+    spriteCamera = cutscene ? original : base;
+    if (cutscene) render_cutscene(original);
+    else __real_recomp_ls3df_10062030();
     spriteCamera = NULL;
     for (unsigned i=0;i<fade.count;i++) visual_alpha(fade.node[i],fade.alpha[i]);
     memcpy(hle_ptr(0x100bfcf0), &detail, sizeof detail);

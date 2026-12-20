@@ -78,6 +78,14 @@ static void v_EndScene(void)   { g_dev.in_scene = 0; RET(D3D_OK, 1); }
 void fam_apply_viewport(void);
 static void v_Clear(void) {                         /* (this, count, rects, flags, color, z, stencil) */
     uint32_t flags = A32(3), color = A32(4), stencil = A32(6);
+#ifdef FAMILIA_QUEST
+    // LS3D can clear depth alone at the start of a scene (0x100622f0).
+    // Clear both multiview layers even when all pages are out of sight.
+    if (quest_newspaper_shot() && !A32(1)) {
+        flags |= D3DCLEAR_TARGET;
+        color = 0xff000000;
+    }
+#endif
     float z; uint32_t zb = A32(5); memcpy(&z, &zb, 4);
     GLbitfield m = 0;
     fam_apply_viewport();

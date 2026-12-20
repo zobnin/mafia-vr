@@ -756,6 +756,10 @@ void fam_gl_invalidate_caches(void) {
 }
 
 static prog *prepare(uint32_t fvf, int inset) {
+#ifdef FAMILIA_QUEST
+    if (quest_hide_newspaper_draw(g_dev.xf[D3DTS_WORLD], (fvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW))
+        return NULL;
+#endif
     prog *p = program_for(fvf);
     if (!p) return NULL;
     uint32_t d = g_dev.state_dirty;

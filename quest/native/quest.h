@@ -21,6 +21,9 @@ int quest_flare_uniforms(int matrix, const void *vertices, const float projectio
                          unsigned width, unsigned height);
 int fam_in_game(void);
 int fam_cutscene_playing(void);
+uint32_t fam_find_frame(const char *name);
+int quest_newspaper_shot(void);
+int quest_hide_newspaper_draw(const float world[16], int screen);
 typedef struct {
     float rect[4];
     unsigned font;

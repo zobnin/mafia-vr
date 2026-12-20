@@ -673,6 +673,21 @@ int fam_native_frame_check(void) {
 #define FF_COUNTER 0x100C0044u
 #define FF_LEFT    0x134
 #define FF_RIGHT   0x138
+#ifdef FAMILIA_QUEST
+/* Exact lookup for uniquely named cutscene props. The game removes
+ * these frames from the tree when it unloads the recording. */
+uint32_t fam_find_frame(const char *name) {
+    uint32_t node = MEM32(FF_ROOT);
+    while (node) {
+        uint32_t key = MEM32(node + FRM_NAME);
+        int cmp = strcmp(name, key ? hle_ptr(key) : "");
+        if (!cmp) return node;
+        node = MEM32(node + (cmp < 0 ? FF_LEFT : FF_RIGHT));
+    }
+    return 0;
+}
+#endif
+
 static int ff_cmp(const char *a, const char *b) {        /* strcmp's sign, bytes unsigned */
     for (;; a++, b++) {
         unsigned char x = (unsigned char)*a, y = (unsigned char)*b;

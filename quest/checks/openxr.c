@@ -79,6 +79,107 @@ static enum TouchMode mode = TOUCH_FOOT;
 enum TouchMode fam_touch_mode(void) { return mode; }
 int fam_cutscene_playing(void) { return 0; }
 
+enum { BOX = 0x15000, PAGE = 0x16000, PAGE_MODEL = 0x16200,
+       PAGE_TWO = 0x16400, PAGE_THREE = 0x16800 };
+static const char *boxName, *pageName;
+uint32_t fam_find_frame(const char *name) {
+    if (boxName && !strcmp(name,boxName)) return BOX;
+    if (pageName && !strcmp(name,pageName)) return PAGE;
+    if (!strcmp(name,"FMVnoviny_slozene4.Base")) return PAGE_TWO;
+    if (!strcmp(name,"FMVnoviny_slozene2.Base")) return PAGE_THREE;
+    return 0;
+}
+
+static void paper_arrivals(const float camera[16]) {
+    // Offsets of the waiting models from the first paper in record15a.
+    float papers[2][16];
+    uint32_t second = PAGE_TWO + 0x200, third = PAGE_THREE + 0x200;
+    for (int i=0; i<2; ++i) {
+        uint32_t page = i ? PAGE_THREE : PAGE_TWO, model = i ? third : second;
+        MEM32(page+0x110) = 1;
+        MEM32(page+0x120) = model;
+        MEM32(page+0xac) = MEM32(model+0xac) = 0x21;
+        MEMF(model+0x40) = i ? .277f : .347f;
+        MEMF(model+0x48) = i ? -.407f : -.024f;
+        fam_mat_identity(papers[i]);
+        papers[i][12] = 11.f+i;
+        memcpy(hle_ptr(page+0x10),papers[i],sizeof papers[i]);
+    }
+    Newspapers set = newspaper_scene(camera);
+    assert(set.count == 3);
+    newspapers = &set;
+    assert(quest_hide_newspaper_draw(papers[0],0) && quest_hide_newspaper_draw(papers[1],0));
+    // Only the model moves onto the stack. The visual can still be spinning.
+    MEMF(second+0x40) = .007f;
+    MEMF(second+0x48) = .001f;
+    assert(!quest_hide_newspaper_draw(papers[0],0) && quest_hide_newspaper_draw(papers[1],0));
+    MEMF(third+0x40) = -.002f;
+    MEMF(third+0x44) = .035f;
+    MEMF(third+0x48) = .003f;
+    assert(!quest_hide_newspaper_draw(papers[0],0) && !quest_hide_newspaper_draw(papers[1],0));
+    newspapers = NULL;
+}
+
+static void newspaper_cuts(void) {
+    // Camera offsets from Box-cerny in 15a, i04 and 20x.
+    static const struct {
+        const char *box, *page;
+        float scale, offset[3];
+    } cases[] = {
+        {"FMVBox-cerny", "FMVnoviny_slozene5.Base", .34121f, {-.873f,.867f,.933f}},
+        {"FMV Box-cerny", "FMV nov_I4.Base", 1, {-1.884f,.781f,4.245f}},
+        {"FMV Box-cerny", "FMV noviny_4.Base", 1, {-3.2f,1.84f,4.89f}}
+    };
+    float camera[16], room[16], page[16];
+    fam_mat_identity(camera);
+    fam_mat_identity(room);
+    fam_mat_identity(page);
+    MEM32(PAGE+0x110)=1;
+    MEM32(PAGE+0x120)=PAGE_MODEL;
+    for (unsigned i=0; i<sizeof cases/sizeof *cases; ++i) {
+        boxName=cases[i].box;
+        pageName=cases[i].page;
+        MEM32(BOX+0xac)=0x21;
+        MEMF(BOX+0x10)=cases[i].scale;
+        memcpy(camera+12,cases[i].offset,sizeof cases[i].offset);
+        if (!i) paper_arrivals(camera);
+        Newspapers set=newspaper_scene(camera);
+        newspapers=&set;
+        assert(quest_newspaper_shot());
+        // A page waiting to appear can have the sky's identity matrix.
+        memcpy(hle_ptr(PAGE+0x10),room,sizeof room);
+        MEM32(PAGE+0xac)=0x21;
+        MEM32(PAGE_MODEL+0xac)=0;
+        assert(quest_hide_newspaper_draw(room,0));
+        MEM32(PAGE_MODEL+0xac)=1;
+        MEM32(PAGE+0xac)=1;
+        assert(quest_hide_newspaper_draw(room,0));
+        // The engine updates the animated page after the camera hook.
+        MEM32(PAGE+0xac)=0x21;
+        MEMF(PAGE+0x40)=page[12]=10.f+i;
+        assert(!quest_hide_newspaper_draw(page,0) && quest_hide_newspaper_draw(room,0));
+        assert(quest_hide_newspaper_draw(page,1)); // Screen-space glow, stale world matrix.
+        // The cutscene stays active while the menu takes over the panel.
+        MEM32(0x6bd890)=0x19000;
+        set=newspaper_scene(camera);
+        assert(quest_newspaper_shot() && !quest_hide_newspaper_draw(page,1));
+        assert(quest_hide_newspaper_draw(page,0) && quest_hide_newspaper_draw(room,0));
+        MEM32(0x6bd890)=0;
+        set=newspaper_scene(camera);
+        assert(!quest_hide_newspaper_draw(page,0) && quest_hide_newspaper_draw(room,0));
+        if (!i) MEM32(BOX+0xac)&=~1u;
+        else camera[14]+=12;
+        set=newspaper_scene(camera);
+        assert(!quest_newspaper_shot());
+        assert(quest_hide_newspaper_draw(page,0) && !quest_hide_newspaper_draw(room,0));
+        newspapers=NULL;
+        assert(!quest_hide_newspaper_draw(page,0));
+    }
+    boxName=NULL;
+    assert(!newspaper_scene(camera).count);
+    pageName=NULL;
+}
+
 static uint32_t drawnFade, drawnFlags;
 void __real_recomp_game_005FB060(void) {
     drawnFade = MEM32(g_ecx + 0x4478);
@@ -841,6 +942,7 @@ int main(void) {
     state = XR_SESSION_STATE_FOCUSED;
     anchor = identity;
     controls_restore(&display,1,-1);
+    newspaper_cuts();
     checkpoint_fade();
     blood_effects();
     hit_reactions();

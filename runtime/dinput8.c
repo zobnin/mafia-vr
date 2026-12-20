@@ -10,6 +10,9 @@
 #include "dinput_slots.h"
 #include "input.h"
 #include "d3d8_internal.h"
+#ifdef FAMILIA_QUEST
+#include "haptics.h"
+#endif
 
 FAM_DEFINE_IFACE(DI8, IDirectInput8A, IDIRECTINPUT8A)
 FAM_DEFINE_IFACE(DID8, IDirectInputDevice8A, IDIRECTINPUTDEVICE8A)
@@ -205,7 +208,10 @@ static void di7_CreateDeviceEx(void) {              /* (this, REFGUID, riid, dev
 }
 static void jd_GetCapabilities(void) {               /* (this, DIDEVCAPS*) */
     uint32_t c = A32(1);
-    MEM32(c + 4) = fam_pad_present() ? 1 : 0;        /* DIDC_ATTACHED; no force feedback */
+    MEM32(c + 4) = fam_pad_present() ? 1 : 0;        /* DIDC_ATTACHED */
+#ifdef FAMILIA_QUEST
+    if (MEM32(c + 4)) MEM32(c + 4) |= 0x100;       /* DIDC_FORCEFEEDBACK */
+#endif
     MEM32(c + 8) = 0x0404;
     MEM32(c + 12) = 6; MEM32(c + 16) = 12; MEM32(c + 20) = 1;   /* axes, buttons, POVs */
     RET(DI_OK, 2);
@@ -254,7 +260,9 @@ static void jd_GetDeviceState(void) {                /* (this, size, DIJOYSTATE2
 static void jd_Ok1(void) { RET(DI_OK, 1); }
 static void jd_Ok2(void) { RET(DI_OK, 2); }
 static void jd_Ok3(void) { RET(DI_OK, 3); }
-static void jd_NoFF(void) { RET(0x80004001u /* E_NOTIMPL */, 3); }
+#ifndef FAMILIA_QUEST
+static void jd_NoFF(void) { RET(0x80004001u /* E_NOTIMPL */, 5); }
+#endif
 
 
 static void s_DirectInputCreateEx(void) {            /* (hinst, version, riid, out**, outer) */
@@ -274,7 +282,14 @@ static void s_DirectInputCreateEx(void) {            /* (hinst, version, riid, o
             { IDIRECTINPUTDEVICE8A_Unacquire, jd_Ok1 }, { IDIRECTINPUTDEVICE8A_GetDeviceState, jd_GetDeviceState },
             { IDIRECTINPUTDEVICE8A_SetDataFormat, jd_Ok2 }, { IDIRECTINPUTDEVICE8A_SetCooperativeLevel, jd_Ok3 },
             { IDIRECTINPUTDEVICE8A_SetEventNotification, jd_Ok2 }, { IDIRECTINPUTDEVICE8A_Poll, jd_Ok1 },
-            { IDIRECTINPUTDEVICE8A_CreateEffect, jd_NoFF }, { IDIRECTINPUTDEVICE8A_SendForceFeedbackCommand, jd_Ok2 }, { 0, 0 } };
+#ifdef FAMILIA_QUEST
+            { IDIRECTINPUTDEVICE8A_EnumEffects, quest_enum_effects },
+            { IDIRECTINPUTDEVICE8A_CreateEffect, quest_create_effect },
+            { IDIRECTINPUTDEVICE8A_SendForceFeedbackCommand, quest_force_command },
+#else
+            { IDIRECTINPUTDEVICE8A_CreateEffect, jd_NoFF }, { IDIRECTINPUTDEVICE8A_SendForceFeedbackCommand, jd_Ok2 },
+#endif
+            { 0, 0 } };
         DIJ_iface.iface = "IDirectInputDevice7A(joystick)";   /* shims register by name: not the keyboard/mouse ones */
         fam_iface_vtable(&DIJ_iface, jd);
         obj = fam_com_new(&DI7_iface, NULL);

@@ -141,6 +141,12 @@ with the following defaults.
 | Hold X, move right stick left / right | Unassigned | Shift down / up |
 | Hold X, move right stick up / down | Holster / drop | Down toggles manual gears |
 
+Both Touch controllers vibrate when Mafia sends force feedback for weapon
+recoil, hits and vehicle impacts. When effects overlap, the stronger one
+takes precedence. Sustained vehicle effects play for one cycle (up to
+200 ms). Steering spring and friction simulate resistance on a wheel and
+stay silent on Touch.
+
 Tap X on the left controller to show or hide the map on foot or in a car.
 Using X with the right stick leaves the map as it was.
 
@@ -406,6 +412,12 @@ build/quest/check-umbrella
 cc -std=c11 -O2 -fno-strict-aliasing -Ithird_party/pcrecomp/recomp32 -Ithird_party/pcrecomp/win32hle \
     quest/checks/glass.c quest/native/glass.c -lm -o build/quest/check-glass
 build/quest/check-glass
+pc=third_party/pcrecomp/win32hle
+clang -std=gnu11 -O1 -fno-strict-aliasing -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -Iquest/native -Iruntime -Ithird_party/pcrecomp/recomp32 -I"$pc" $(pkg-config --cflags-only-I sdl2) \
+    quest/checks/haptics.c quest/native/haptics.c runtime/com.c \
+    "$pc/guest_mem.c" "$pc/host_lite.c" "$pc/ole32.c" -pthread -lm -o build/quest/check-haptics
+build/quest/check-haptics
 jdk=${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")}
 clang -std=gnu11 -O1 -g -fno-strict-aliasing -ffunction-sections -fdata-sections -Wl,--gc-sections -DFAMILIA_QUEST \
     -Iquest/checks/host -Iquest/native -Iruntime -I"$jdk/include" -I"$jdk/include/linux" \
@@ -456,6 +468,10 @@ In the isolated debug profile on foot, `wound` calls the player's actual
 hit handler for 12 points of damage without an attacker. Check the
 `[hit]` health and HUD values, the ring in both eyes and suppression of
 Tommy's spray in first person. Press R3 and repeat to check third person.
+After `wound`, check the `[haptic]` lines for a pulse on each hand followed
+by a stop. Each line gives the amplitude, remaining time in milliseconds
+and OpenXR result (0 on success). The visual preview `hurt` alone should
+produce no vibration.
 The `[touch]` lines in the log show active gamepad action indices in hex.
 Use `axes X GAS BRAKE` in a car or `axes X Y 0` on foot to hold normalized
 inputs for 72 frames. `snap` holds the right stick left for 60 frames,

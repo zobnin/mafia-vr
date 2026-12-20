@@ -180,8 +180,52 @@ XrResult xrGetActionStateVector2f(XrSession s, const XrActionStateGetInfo *info,
     return XR_SUCCESS;
 }
 XrResult xrGetActionStatePose(XrSession s, const XrActionStateGetInfo *info, XrActionStatePose *v) {
+    assert(info->action == actions[Aim]);
     v->isActive = 1;
     return XR_SUCCESS;
+}
+
+static QuestPulse pulse;
+static unsigned applied, stopped;
+QuestPulse quest_haptics(uint32_t now) { return pulse; }
+void quest_cancel_haptics(void) { pulse = (QuestPulse){0}; }
+XrResult xrApplyHapticFeedback(XrSession s, const XrHapticActionInfo *info, const XrHapticBaseHeader *v) {
+    assert(s == session && state == XR_SESSION_STATE_FOCUSED);
+    assert(info->action == actions[LeftHaptic + applied % 2]);
+    const XrHapticVibration *h = (const XrHapticVibration *)v;
+    assert(h->type == XR_TYPE_HAPTIC_VIBRATION && h->amplitude == pulse.amplitude);
+    assert(h->duration == (XrDuration)(pulse.end_ms - SDL_GetTicks()) * 1000000);
+    applied++;
+    return XR_SUCCESS;
+}
+XrResult xrStopHapticFeedback(XrSession s, const XrHapticActionInfo *info) {
+    assert(s == session && info->action == actions[LeftHaptic + stopped % 2]);
+    stopped++;
+    return XR_SUCCESS;
+}
+
+static void touch_haptics(void) {
+    mode = TOUCH_FOOT;
+    pulse = (QuestPulse){.5f, SDL_GetTicks() + 80};
+    input();
+    frame.predictedDisplayTime += 14000000;
+    input();
+    assert(applied == 2 && !stopped);
+    pulse.amplitude = .75f;
+    input();
+    assert(applied == 4);
+    mode = TOUCH_MENU;
+    input();
+    assert(stopped == 2 && !pulse.amplitude);
+    mode = TOUCH_CAR;
+    pulse = (QuestPulse){1, SDL_GetTicks() + 300};
+    input();
+    syncResult = XR_SESSION_NOT_FOCUSED;
+    input();
+    syncResult = XR_SUCCESS;
+    input();
+    assert(applied == 6 && stopped == 4 && !pulse.amplitude);
+    mode = TOUCH_FOOT;
 }
 XrResult xrLocateSpace(XrSpace space, XrSpace base, XrTime time, XrSpaceLocation *loc) {
     loc->pose = space == head ? headPose : identity;
@@ -775,6 +819,7 @@ int main(void) {
     stick_turns();
     hand_tracking();
     focus_loss();
+    touch_haptics();
     XrSwapchainImageOpenGLESKHR image = {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR, .image=5};
     images = &image;
     attach = mock_attach;

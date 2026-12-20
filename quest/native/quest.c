@@ -21,6 +21,7 @@
 #include "display.h"
 #include "input.h"
 #include "quest.h"
+#include "haptics.h"
 #include "touch.h"
 #include "pov.h"
 #include "item_motion.h"
@@ -157,7 +158,7 @@ int quest_boot(int argc, char **argv) {
 }
 
 static XrActionSet controls;
-enum { A, B, X, Y, Menu, L3, R3, LT, RT, LG, RG, LS, RS, Aim, ActionCount };
+enum { A, B, X, Y, Menu, L3, R3, LT, RT, LG, RG, LS, RS, Aim, LeftHaptic, RightHaptic, ActionCount };
 static const struct {
     const char *name, *binding;
 } bindings[ActionCount] = {
@@ -168,7 +169,8 @@ static const struct {
     {"left_trigger","left/input/trigger/value"}, {"right_trigger","right/input/trigger/value"},
     {"left_grip","left/input/squeeze/value"}, {"right_grip","right/input/squeeze/value"},
     {"left_stick","left/input/thumbstick"}, {"right_stick","right/input/thumbstick"},
-    {"right_aim","right/input/aim/pose"}
+    {"right_aim","right/input/aim/pose"},
+    {"left_haptic","left/output/haptic"}, {"right_haptic","right/output/haptic"}
 };
 static XrAction actions[ActionCount];
 
@@ -181,7 +183,8 @@ static int setup_controls(void) {
         XrActionCreateInfo info = {XR_TYPE_ACTION_CREATE_INFO};
         info.actionType = i < LT ? XR_ACTION_TYPE_BOOLEAN_INPUT :
                           i < LS ? XR_ACTION_TYPE_FLOAT_INPUT :
-                          i < Aim ? XR_ACTION_TYPE_VECTOR2F_INPUT : XR_ACTION_TYPE_POSE_INPUT;
+                          i < Aim ? XR_ACTION_TYPE_VECTOR2F_INPUT :
+                          i == Aim ? XR_ACTION_TYPE_POSE_INPUT : XR_ACTION_TYPE_VIBRATION_OUTPUT;
         snprintf(info.actionName, sizeof info.actionName, "%s", bindings[i].name);
         snprintf(info.localizedActionName, sizeof info.localizedActionName, "%s", bindings[i].name);
         XR(xrCreateAction(controls, &info, &actions[i]));
@@ -349,7 +352,32 @@ static void test_input(int *buttons, float *axis) {
     }
 }
 
+// Both Touch controllers represent one DirectInput device. Submit a pulse
+// only when its level or deadline changes, even if several effects overlap.
+static void update_haptics(int enabled) {
+    static QuestPulse sent;
+    uint32_t now = SDL_GetTicks();
+    if (!enabled) quest_cancel_haptics();
+    QuestPulse pulse = enabled ? quest_haptics(now) : (QuestPulse){0};
+    if (pulse.end_ms == sent.end_ms && pulse.amplitude == sent.amplitude) return;
+    uint32_t ms = pulse.amplitude ? pulse.end_ms - now : 0;
+    XrHapticVibration vibration = {XR_TYPE_HAPTIC_VIBRATION,
+        .duration = (XrDuration)ms * 1000000,
+        .frequency = XR_FREQUENCY_UNSPECIFIED, .amplitude = pulse.amplitude};
+    for (int i = LeftHaptic; i <= RightHaptic; ++i) {
+        XrHapticActionInfo info = {XR_TYPE_HAPTIC_ACTION_INFO, .action = actions[i]};
+        XrResult result = pulse.amplitude > 0
+            ? xrApplyHapticFeedback(session, &info, (const XrHapticBaseHeader *)&vibration)
+            : xrStopHapticFeedback(session, &info);
+        if (test || XR_FAILED(result))
+            fprintf(stderr, "[haptic] %s %.3f %u ms result %d\n", bindings[i].name,
+                    pulse.amplitude, ms, result);
+    }
+    sent = pulse;
+}
+
 static void suspend_input(void) {
+    update_haptics(0);
     waitForStick = 1;
     // A simulated flick bypasses the hardware neutral check on resume.
     testKey[0] = 0;
@@ -376,7 +404,7 @@ static void sample_input(int *b, float *axis) {
         const int keys[] = {SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B,
             SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_Y, SDL_CONTROLLER_BUTTON_START,
             SDL_CONTROLLER_BUTTON_LEFTSTICK, SDL_CONTROLLER_BUTTON_RIGHTSTICK};
-        for (int i = 0; i < ActionCount; ++i) {
+        for (int i = 0; i < LeftHaptic; ++i) {
             XrActionStateGetInfo get = {XR_TYPE_ACTION_STATE_GET_INFO, .action=actions[i]};
             if (i < LT) {
                 XrActionStateBoolean v = {XR_TYPE_ACTION_STATE_BOOLEAN};
@@ -418,6 +446,7 @@ static void sample_input(int *b, float *axis) {
     axis[2] = stick[1].x; axis[3] = -stick[1].y;
     if (test) test_input(b, axis);
     touch_transition(&touch, b, axis, fam_touch_mode());
+    update_haptics(synced && touch_playing(touch.mode));
     Uint32 now = SDL_GetTicks();
     int queued = skip.pending;
     touch_fade(&skip, &touch, b, frameFade, now);
@@ -910,6 +939,7 @@ static int finish(int movie) {
 }
 
 static int shutdown_xr(void *unused) {
+    update_haptics(0);
     if (session) xrDestroySession(session);
     if (instance) xrDestroyInstance(instance);
     return 1;

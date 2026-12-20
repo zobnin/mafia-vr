@@ -269,6 +269,14 @@ int main(void) {
     assert(!frame(TOUCH_FOOT,17520,0,0,-1,0));
     assert(axes[3]==-1);
     assert(frame(TOUCH_FOOT,17550,KEY(X),-1,0,0)==KEY(DPAD_LEFT));
+    assert(!frame(TOUCH_FOOT,17560,0,0,0,0));
+    assert(frame(TOUCH_FOOT,17570,KEY(X),1,0,0)==KEY(DPAD_RIGHT));
+    assert(!axes[SDL_CONTROLLER_AXIS_RIGHTX]);
+    assert(!frame(TOUCH_FOOT,17580,0,0,0,0));
+    // On the virtual screen A still jumps and leaves camera look available.
+    assert(frame(TOUCH_FOOT,17590,KEY(A),1,0,0)==KEY(X));
+    assert(axes[SDL_CONTROLLER_AXIS_RIGHTX]==1);
+    assert(!frame(TOUCH_FOOT,17600,0,0,0,0));
     gunner_tests();
     puts("Touch controls passed");
 }

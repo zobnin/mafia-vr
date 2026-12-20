@@ -296,7 +296,7 @@ unavailable, the held model stays in view at the lower right.
 The crosshair disappears and firing is suspended until
 tracking returns. The virtual screen retains the game's
 external camera and continuous right-stick look. On that screen click the
-right stick for objectives and hold A while moving it left or right to
+right stick for objectives and hold X while moving it left or right to
 cycle weapons.
 
 New installs and the original Quest low preset start at maximum graphics quality.

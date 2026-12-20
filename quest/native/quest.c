@@ -35,7 +35,7 @@ static XrPosef anchor;
 static XrPosef tracked;
 static XrSpace rightAim;
 static XrPosef hand;
-static int handValid, handTracked, handTest;
+static int handTracked, handTest;
 static Swing swing;
 static void swing_control(int walking, float *trigger, float dt);
 static float testYaw, testPitch, testReach, testSide;
@@ -301,7 +301,7 @@ static void input(void) {
     int b[SDL_CONTROLLER_BUTTON_MAX] = {0};
     float axis[SDL_CONTROLLER_AXIS_MAX] = {0};
     XrVector2f stick[2] = {0};
-    handValid = handTracked = 0;
+    handTracked = 0;
     if (state == XR_SESSION_STATE_FOCUSED && xrSyncActions(session, &sync) == XR_SUCCESS) {
         const int keys[] = {SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B,
             SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_Y, SDL_CONTROLLER_BUTTON_START,
@@ -325,16 +325,15 @@ static void input(void) {
             } else {
                 XrActionStatePose pose = {XR_TYPE_ACTION_STATE_POSE};
                 XrSpaceLocation loc = {XR_TYPE_SPACE_LOCATION};
-                const XrSpaceLocationFlags valid = XR_SPACE_LOCATION_POSITION_VALID_BIT |
-                                                   XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+                // A last known pose may still be valid after tracking is lost.
+                const XrSpaceLocationFlags required = XR_SPACE_LOCATION_POSITION_VALID_BIT |
+                    XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_TRACKED_BIT |
+                    XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
                 if (xrGetActionStatePose(session, &get, &pose) == XR_SUCCESS && pose.isActive &&
                     xrLocateSpace(rightAim, local, frame.predictedDisplayTime, &loc) == XR_SUCCESS &&
-                    (loc.locationFlags & valid) == valid) {
+                    (loc.locationFlags & required) == required) {
                     hand = loc.pose;
-                    handValid = 1;
-                    const XrSpaceLocationFlags tracking = XR_SPACE_LOCATION_POSITION_TRACKED_BIT |
-                                                          XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
-                    handTracked = (loc.locationFlags & tracking) == tracking;
+                    handTracked = 1;
                 }
             }
         }
@@ -1016,8 +1015,8 @@ static XrPosef view_origin(void) {
 // leaves the virtual controller still, just like a stationary Touch.
 static int right_pose(XrPosef *out) {
     if (!handTest) {
-        if (handValid) *out = hand;
-        return handValid;
+        if (handTracked) *out = hand;
+        return handTracked;
     }
     if (handTest < 0) return 0;
     XrPosef origin = inSeries ? seriesOrigin : tracking_origin();
@@ -1060,7 +1059,7 @@ static void swing_control(int walking, float *trigger, float dt) {
     }
     uint32_t kind = MEM32(player+0x1e8), action = MEM32(player+0x40c);
     enum SwingPhase phase = swing_phase(action,MEM32(player+0x234));
-    int valid = (handTest || handTracked) && right_pose(&pose);
+    int valid = right_pose(&pose);
     int previous = swing.pulse>0;
     int button = *trigger*32767.f>FAM_TRIGGER_ON;
     if (swing_input(&swing,kind,valid ? &pose : NULL,tracked.orientation,dt,phase,button)) {

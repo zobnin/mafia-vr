@@ -5,6 +5,7 @@ const char *SDL_AndroidGetExternalStoragePath(void);
 void *SDL_AndroidGetJNIEnv(void);
 void *SDL_AndroidGetActivity(void);
 #include "../native/quest.c"
+#include "../../runtime/pad_controls.c"
 
 static uint8_t guest[0x700000];
 ptrdiff_t g_mem_base;
@@ -12,13 +13,13 @@ uint32_t g_ecx, g_esp;
 enum { MISSION = 0x1000, GAME = 0x2000, PLAYER = 0x6000, CAM = 0x8000, MODEL = 0xa000 };
 
 void __real_recomp_game_005937B0(void) {}
+void __real_recomp_game_004F0620(void) {}
 uint32_t hle_call_guest(uint32_t addr, int n, const uint32_t *args) { return 0; }
 enum TouchMode fam_touch_mode(void) { return TOUCH_FOOT; }
 int fam_cutscene_playing(void) { return 0; }
-int fam_analog_walk(void) { return 0; }
-int fam_car_glance(void) { return 0; }
 
 static int r3;
+static XrSpaceLocationFlags aimFlags;
 Uint32 SDL_GetTicks(void) { return frame.predictedDisplayTime / 1000000; }
 int SDL_JoystickSetVirtualButton(SDL_Joystick *j, int key, Uint8 value) { return 0; }
 int SDL_JoystickSetVirtualAxis(SDL_Joystick *j, int axis, Sint16 value) { return 0; }
@@ -35,9 +36,12 @@ XrResult xrGetActionStateVector2f(XrSession s, const XrActionStateGetInfo *info,
     return XR_SUCCESS;
 }
 XrResult xrGetActionStatePose(XrSession s, const XrActionStateGetInfo *info, XrActionStatePose *v) {
+    v->isActive = 1;
     return XR_SUCCESS;
 }
 XrResult xrLocateSpace(XrSpace space, XrSpace base, XrTime time, XrSpaceLocation *loc) {
+    loc->pose = identity;
+    loc->locationFlags = aimFlags;
     return XR_SUCCESS;
 }
 
@@ -78,6 +82,42 @@ static void camera_switch(void) {
     assert(fabsf(heading()) < .001f);
 }
 
+static void check_fire(XrSpaceLocationFlags flags, int allowed) {
+    aimFlags = flags;
+    step(0);
+    XrPosef pose;
+    assert(right_pose(&pose) == allowed);
+    // Inject a trigger press into the game's controls table. Both the
+    // held value and the leading edge must follow tracking availability.
+    g_ecx = 0x647c30;
+    const uint32_t table = 0x10000, held = 0x11000, pressed = 0x12000;
+    MEM32(g_ecx + 0xb4) = table;
+    MEM32(g_ecx + 0xb8) = table + NUM * 12;
+    MEM32(g_ecx + 0xc4) = held;
+    MEM32(g_ecx + 0xc8) = held + NUM * 4;
+    MEM32(g_ecx + 0xd4) = pressed;
+    MEM32(g_ecx + 0xd8) = pressed + NUM * 4;
+    const int fire = (C_FIRE + SECOND) * 4;
+    MEMF(held + fire) = MEMF(pressed + fire) = 1;
+    __wrap_recomp_game_004F0620();
+    assert(MEMF(held + fire) == allowed && MEMF(pressed + fire) == allowed);
+}
+
+static void hand_tracking(void) {
+    const XrSpaceLocationFlags valid = XR_SPACE_LOCATION_POSITION_VALID_BIT |
+                                      XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+    const XrSpaceLocationFlags pos = XR_SPACE_LOCATION_POSITION_TRACKED_BIT;
+    const XrSpaceLocationFlags rot = XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
+    MEM32(PLAYER + 0x1e8) = 1;
+    check_fire(valid | pos | rot, 1);
+    check_fire(valid, 0);
+    check_fire(valid | pos, 0);
+    check_fire(valid | rot, 0);
+    check_fire(0, 0);
+    check_fire(valid | pos | rot, 1);
+    MEM32(PLAYER + 0x1e8) = 0;
+}
+
 int main(void) {
     g_mem_base = (ptrdiff_t)guest;
     MEM32(0x63788c) = MISSION;
@@ -99,5 +139,6 @@ int main(void) {
     state = XR_SESSION_STATE_FOCUSED;
     anchor = identity;
     camera_switch();
+    hand_tracking();
     puts("Quest OpenXR checks passed");
 }

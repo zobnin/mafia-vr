@@ -53,6 +53,7 @@ static float leanTest[3];
 static char testVehicle[32];
 static float bodyYaw;
 static TouchState touch;
+static int waitForStick;
 static int pendingTurn;
 static int thirdPerson;
 QuestAxes quest_axes(void) {
@@ -295,15 +296,25 @@ static void test_input(int *buttons, float *axis) {
     }
 }
 
-static void input(void) {
-    if (!pad) return;
+static void suspend_input(void) {
+    waitForStick = 1;
+    touch = (TouchState){0};
+    skip = (FadeSkip){0};
+    swing = (Swing){0};
+    handTracked = frameFade = pendingTurn = 0;
+}
+
+static void sample_input(int *b, float *axis) {
     XrActiveActionSet active = {controls, XR_NULL_PATH};
     XrActionsSyncInfo sync = {XR_TYPE_ACTIONS_SYNC_INFO, .countActiveActionSets=1, .activeActionSets=&active};
-    int b[SDL_CONTROLLER_BUTTON_MAX] = {0};
-    float axis[SDL_CONTROLLER_AXIS_MAX] = {0};
     XrVector2f stick[2] = {0};
     handTracked = 0;
-    if (state == XR_SESSION_STATE_FOCUSED && xrSyncActions(session, &sync) == XR_SUCCESS) {
+    int synced = state == XR_SESSION_STATE_FOCUSED && xrSyncActions(session, &sync) == XR_SUCCESS;
+    if (!synced && !test) {
+        suspend_input();
+        return;
+    }
+    if (synced) {
         const int keys[] = {SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B,
             SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_Y, SDL_CONTROLLER_BUTTON_START,
             SDL_CONTROLLER_BUTTON_LEFTSTICK, SDL_CONTROLLER_BUTTON_RIGHTSTICK};
@@ -321,8 +332,14 @@ static void input(void) {
                 }
             } else if (i < Aim) {
                 XrActionStateVector2f v = {XR_TYPE_ACTION_STATE_VECTOR2F};
-                if (XR_SUCCEEDED(xrGetActionStateVector2f(session, &get, &v)) && v.isActive)
-                    stick[i-LS] = v.currentState;
+                if (xrGetActionStateVector2f(session, &get, &v) == XR_SUCCESS && v.isActive) {
+                    // Only a real neutral sample can rearm a flick after an overlay.
+                    if (i == RS && touch_centered(v.currentState.x, v.currentState.y))
+                        waitForStick = 0;
+                    if (i != RS || !waitForStick) stick[i-LS] = v.currentState;
+                } else if (i == RS && touch.stick_held) {
+                    waitForStick = 1;
+                }
             } else {
                 XrActionStatePose pose = {XR_TYPE_ACTION_STATE_POSE};
                 XrSpaceLocation loc = {XR_TYPE_SPACE_LOCATION};
@@ -353,7 +370,7 @@ static void input(void) {
     touch_modifier(&touch, b, axis, now, character);
     enum TouchClick click = touch_clicks(&touch, b, now, character);
     if (click == CLICK_SCREEN) { flat = !flat; anchored = 0; }
-    if (click == CLICK_VIEW && (state == XR_SESSION_STATE_FOCUSED || test)) {
+    if (click == CLICK_VIEW) {
         thirdPerson = !thirdPerson;
         pendingTurn = 0;
         if (test) fprintf(stderr,"[pov] %s camera %s person\n",
@@ -366,14 +383,14 @@ static void input(void) {
     swing_control(walking, &axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT], dt);
     int turn = touch_snap(&touch, axis, walking);
     if (!walking || turn) pendingTurn = turn;
-    if (state == XR_SESSION_STATE_FOCUSED || test) {
-        touch_analog(&touch, axis, fmaxf(.001f, fminf(dt, .05f)));
-    } else {
-        touch = (TouchState){0};
-        skip = (FadeSkip){0};
-        memset(b, 0, sizeof b);
-        pendingTurn = 0;
-    }
+    touch_analog(&touch, axis, fmaxf(.001f, fminf(dt, .05f)));
+}
+
+static void input(void) {
+    if (!pad) return;
+    int b[SDL_CONTROLLER_BUTTON_MAX] = {0};
+    float axis[SDL_CONTROLLER_AXIS_MAX] = {0};
+    sample_input(b, axis);
     for (int i = 0; i <= SDL_CONTROLLER_BUTTON_DPAD_RIGHT; ++i)
         SDL_JoystickSetVirtualButton(pad, i, b[i]);
     for (int i = 0; i < SDL_CONTROLLER_AXIS_MAX; ++i) {
@@ -629,7 +646,9 @@ static int events(void) {
             fprintf(stderr,"[display] active %.2f Hz\n",hz->toDisplayRefreshRate);
         }
         if (e.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
-            state = ((XrEventDataSessionStateChanged *)&e)->state;
+            XrSessionState next = ((XrEventDataSessionStateChanged *)&e)->state;
+            if (state == XR_SESSION_STATE_FOCUSED && next != state) suspend_input();
+            state = next;
             fprintf(stderr, "[xr] session state %d\n", state);
             if (state == XR_SESSION_STATE_READY && !running) {
                 XrSessionBeginInfo info = {XR_TYPE_SESSION_BEGIN_INFO,

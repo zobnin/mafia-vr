@@ -19,14 +19,18 @@ enum TouchMode fam_touch_mode(void) { return TOUCH_FOOT; }
 int fam_cutscene_playing(void) { return 0; }
 
 static int r3;
+static XrVector2f rightStick;
+static int stickActive = 1;
+static XrResult syncResult = XR_SUCCESS;
 static XrSpaceLocationFlags aimFlags;
 static XrPosef headPose;
 static XrSpaceLocationFlags headFlags;
 static XrEventDataReferenceSpaceChangePending change;
+static const XrSessionState *sessionEvents;
 Uint32 SDL_GetTicks(void) { return frame.predictedDisplayTime / 1000000; }
 int SDL_JoystickSetVirtualButton(SDL_Joystick *j, int key, Uint8 value) { return 0; }
 int SDL_JoystickSetVirtualAxis(SDL_Joystick *j, int axis, Sint16 value) { return 0; }
-XrResult xrSyncActions(XrSession s, const XrActionsSyncInfo *info) { return XR_SUCCESS; }
+XrResult xrSyncActions(XrSession s, const XrActionsSyncInfo *info) { return syncResult; }
 XrResult xrGetActionStateBoolean(XrSession s, const XrActionStateGetInfo *info, XrActionStateBoolean *v) {
     v->isActive = 1;
     v->currentState = info->action == actions[R3] && r3;
@@ -36,6 +40,10 @@ XrResult xrGetActionStateFloat(XrSession s, const XrActionStateGetInfo *info, Xr
     return XR_SUCCESS;
 }
 XrResult xrGetActionStateVector2f(XrSession s, const XrActionStateGetInfo *info, XrActionStateVector2f *v) {
+    if (info->action == actions[RS]) {
+        v->isActive = stickActive;
+        v->currentState = rightStick;
+    }
     return XR_SUCCESS;
 }
 XrResult xrGetActionStatePose(XrSession s, const XrActionStateGetInfo *info, XrActionStatePose *v) {
@@ -54,6 +62,12 @@ void display_labels(void) {}
 void fam_update_output_rect(void) {}
 int fam_in_game(void) { return 1; }
 XrResult xrPollEvent(XrInstance h, XrEventDataBuffer *e) {
+    if (sessionEvents && *sessionEvents) {
+        XrEventDataSessionStateChanged event = {XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED,
+            .session=session, .state=*sessionEvents++};
+        memcpy(e, &event, sizeof event);
+        return XR_SUCCESS;
+    }
     if (!change.type) return XR_EVENT_UNAVAILABLE;
     memcpy(e, &change, sizeof change);
     change.type = 0;
@@ -203,6 +217,47 @@ static void hand_tracking(void) {
     MEM32(PLAYER + 0x1e8) = 0;
 }
 
+static void focus_loss(void) {
+    rightStick.x = 1;
+    step(0);
+    assert(fabsf(heading() - 45) < .001f);
+    state = XR_SESSION_STATE_VISIBLE;
+    step(0);
+    state = XR_SESSION_STATE_FOCUSED;
+    stickActive = 0;
+    step(0);
+    stickActive = 1;
+    step(0);
+    assert(fabsf(heading() - 45) < .001f);
+    // Rolling the stick around the edge is not a release.
+    rightStick = (XrVector2f){0, 1};
+    step(0);
+    rightStick = (XrVector2f){-1, 0};
+    step(0);
+    assert(fabsf(heading() - 45) < .001f);
+    rightStick.x = 0;
+    step(0);
+    rightStick.x = -1;
+    step(0);
+    assert(fabsf(heading()) < .001f);
+    syncResult = XR_SESSION_NOT_FOCUSED;
+    step(0);
+    syncResult = XR_SUCCESS;
+    step(0);
+    assert(fabsf(heading()) < .001f);
+    // Both state changes may arrive before the next input sample.
+    rightStick.x = 0;
+    step(0);
+    static const XrSessionState overlay[] = {XR_SESSION_STATE_VISIBLE, XR_SESSION_STATE_FOCUSED, 0};
+    sessionEvents = overlay;
+    assert(events());
+    rightStick.x = 1;
+    step(0);
+    assert(fabsf(heading()) < .001f);
+    rightStick.x = 0;
+    step(0);
+}
+
 int main(void) {
     g_mem_base = (ptrdiff_t)guest;
     MEM32(0x63788c) = MISSION;
@@ -227,6 +282,7 @@ int main(void) {
     anchor = identity;
     camera_switch();
     hand_tracking();
+    focus_loss();
     XrSwapchainImageOpenGLESKHR image = {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR, .image=5};
     images = &image;
     attach = mock_attach;

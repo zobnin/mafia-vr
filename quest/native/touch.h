@@ -68,6 +68,10 @@ static inline void touch_transition(TouchState *s, int *b, float *axis, enum Tou
     s->blocked &= down;
 }
 
+static inline int touch_centered(float x, float y) {
+    return fabsf(x) < .35f && fabsf(y) < .35f;
+}
+
 /* The game displays the map for as long as Back is held. Toggle it on
  * release so the same press can never also send a stick command. */
 static inline void touch_modifier(TouchState *s, int *b, float *axis, Uint32 now, int vrCharacter) {
@@ -97,7 +101,7 @@ static inline void touch_modifier(TouchState *s, int *b, float *axis, Uint32 now
     s->modifier = modifier;
     if (s->map_open) b[SDL_CONTROLLER_BUTTON_BACK] = 1;
     float x = axis[SDL_CONTROLLER_AXIS_RIGHTX], y = axis[SDL_CONTROLLER_AXIS_RIGHTY];
-    if (fabsf(x) < .35f && fabsf(y) < .35f) s->stick_held = s->direction = 0;
+    if (touch_centered(x, y)) s->stick_held = s->direction = 0;
     if (!modifier) s->direction = 0;
     // In either walking view reserve Y for selection. The truck gunner
     // needs both axes for third-person aim with the mission weapon.

@@ -57,7 +57,7 @@ target_compile_options(guest PRIVATE -O1 -g0 -w)
 file(GLOB hle CONFIGURE_DEPENDS "${pc}/win32hle/*.c")
 list(FILTER hle EXCLUDE REGEX "_selftest.c$")
 file(GLOB runtime CONFIGURE_DEPENDS "${root}/runtime/*.c")
-add_library(main SHARED ${runtime} ${hle} native/quest.c native/wheel.c native/display.c native/armory.c)
+add_library(main SHARED ${runtime} ${hle} native/quest.c native/wheel.c native/display.c native/armory.c native/glass.c)
 foreach(t main guest)
     target_compile_definitions(${t} PRIVATE RECOMP_MEM_BASE=0x1000000000ull)
     target_include_directories(${t} PRIVATE ${pc}/recomp32 ${pc}/win32hle ${root}/runtime)
@@ -76,6 +76,7 @@ target_link_options(main PRIVATE -Wl,--wrap=recomp_ls3df_10062030 -Wl,--wrap=rec
     -Wl,--wrap=recomp_game_005ED190 -Wl,--wrap=recomp_game_005ED400
     -Wl,--wrap=recomp_game_004F0620 -Wl,--wrap=recomp_game_005937B0
     -Wl,--wrap=recomp_game_00508150
+    -Wl,--wrap=recomp_game_005D5910
     -Wl,--wrap=recomp_game_0044A0D0
     -Wl,--wrap=recomp_game_005A84A0 -Wl,--wrap=recomp_game_005FB060)
 target_link_libraries(main PRIVATE guest SDL2 SDL2_ttf vorbisfile ${movies} ${openxr} android log GLESv3 EGL dl m)

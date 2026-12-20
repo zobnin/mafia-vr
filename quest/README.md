@@ -233,6 +233,10 @@ When a pedestrian drops an open umbrella, it tips onto its handle and
 canopy rim. The game uses the umbrella's shape for ground contact and
 keeps the original animation while the pedestrian carries it.
 
+In the villa (`mise11-vila`), shattered glass settles on the window sill
+when the game's collision test misses the narrow frame. The upper and
+lower panes share the same sill.
+
 On foot in stereo, click the right stick to switch between first and third
 person. Hold the click for at least 0.35 seconds to see objectives. The
 walking view starts in first person and is independent of the driving view.
@@ -379,6 +383,9 @@ build/quest/check-armory
 cc -std=c11 -O2 -fno-strict-aliasing -DFAMILIA_QUEST -Ithird_party/pcrecomp/recomp32 -Ithird_party/pcrecomp/win32hle \
     quest/checks/umbrella.c runtime/native_umbrella.c -lm -o build/quest/check-umbrella
 build/quest/check-umbrella
+cc -std=c11 -O2 -fno-strict-aliasing -Ithird_party/pcrecomp/recomp32 -Ithird_party/pcrecomp/win32hle \
+    quest/checks/glass.c quest/native/glass.c -lm -o build/quest/check-glass
+build/quest/check-glass
 jdk=${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")}
 clang -std=gnu11 -O1 -g -fno-strict-aliasing -ffunction-sections -fdata-sections -Wl,--gc-sections -DFAMILIA_QUEST \
     -Iquest/checks/host -Iquest/native -Iruntime -I"$jdk/include" -I"$jdk/include/linux" \

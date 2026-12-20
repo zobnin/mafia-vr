@@ -694,20 +694,29 @@ static void update_anchor(XrPosef pose) {
     }
 }
 
+static int finish(int movie);
+
 static int begin(void) {
-    if (!events()) return 0;
-    while (!running) {
+    for (;;) {
+        if (!events()) return 0;
+        if (running) {
+            if (display.changed || (activeRate<0 && display.rate_count)) apply_display();
+            XrFrameWaitInfo wait = {XR_TYPE_FRAME_WAIT_INFO};
+            XrFrameBeginInfo start = {XR_TYPE_FRAME_BEGIN_INFO};
+            frame = (XrFrameState){XR_TYPE_FRAME_STATE};
+            XR(xrWaitFrame(session, &wait, &frame));
+            XR(xrBeginFrame(session, &start));
+            if (frame.shouldRender) break;
+            // Stay inside Present while hidden. No image was acquired, so
+            // finish submits zero layers without running the game or GL.
+            if (!finish(0)) return 0;
+            suspend_input();
+        }
         SDL_PumpEvents();
         SDL_FlushEvents(SDL_APP_WILLENTERBACKGROUND, SDL_APP_DIDENTERFOREGROUND);
-        if (SDL_HasEvent(SDL_QUIT) || !events()) return 0;
-        SDL_Delay(10);
+        if (SDL_HasEvent(SDL_QUIT)) return 0;
+        if (!running) SDL_Delay(10);
     }
-    if (display.changed || (activeRate<0 && display.rate_count)) apply_display();
-    XrFrameWaitInfo wait = {XR_TYPE_FRAME_WAIT_INFO};
-    XrFrameBeginInfo start = {XR_TYPE_FRAME_BEGIN_INFO};
-    frame = (XrFrameState){XR_TYPE_FRAME_STATE};
-    XR(xrWaitFrame(session, &wait, &frame));
-    XR(xrBeginFrame(session, &start));
     // Locate calls before changeTime still use the old LOCAL coordinates.
     // Recenter on the first valid head pose in the new space and never
     // measure a swing across the discontinuity.
@@ -723,7 +732,6 @@ static int begin(void) {
     input();
     int previous = stereo;
     stereo = 0;
-    if (!frame.shouldRender) return bind_target(scratch);
     XrSpaceLocation loc = {XR_TYPE_SPACE_LOCATION};
     XR(xrLocateSpace(head, local, frame.predictedDisplayTime, &loc));
     const uint64_t valid = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;

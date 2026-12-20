@@ -22,15 +22,23 @@ static int r3;
 static XrVector2f rightStick;
 static int stickActive = 1;
 static XrResult syncResult = XR_SUCCESS;
+static int hiddenFrames, emptyFrames, pumping, insideFrame, imageHeld;
+static const XrSessionState *afterHidden;
 static XrSpaceLocationFlags aimFlags;
 static XrPosef headPose;
 static XrSpaceLocationFlags headFlags;
 static XrEventDataReferenceSpaceChangePending change;
 static const XrSessionState *sessionEvents;
 Uint32 SDL_GetTicks(void) { return frame.predictedDisplayTime / 1000000; }
+void SDL_PumpEvents(void) { ++pumping; }
+void SDL_FlushEvents(Uint32 min, Uint32 max) {}
+SDL_bool SDL_HasEvent(Uint32 event) { return SDL_FALSE; }
 int SDL_JoystickSetVirtualButton(SDL_Joystick *j, int key, Uint8 value) { return 0; }
 int SDL_JoystickSetVirtualAxis(SDL_Joystick *j, int axis, Sint16 value) { return 0; }
-XrResult xrSyncActions(XrSession s, const XrActionsSyncInfo *info) { return syncResult; }
+XrResult xrSyncActions(XrSession s, const XrActionsSyncInfo *info) {
+    assert(frame.shouldRender);
+    return syncResult;
+}
 XrResult xrGetActionStateBoolean(XrSession s, const XrActionStateGetInfo *info, XrActionStateBoolean *v) {
     v->isActive = 1;
     v->currentState = info->action == actions[R3] && r3;
@@ -61,6 +69,7 @@ void display_save(void) {}
 void display_labels(void) {}
 void fam_update_output_rect(void) {}
 int fam_in_game(void) { return 1; }
+int fam_menu_focus(MenuFocus *focus) { return 0; }
 XrResult xrPollEvent(XrInstance h, XrEventDataBuffer *e) {
     if (sessionEvents && *sessionEvents) {
         XrEventDataSessionStateChanged event = {XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED,
@@ -74,16 +83,37 @@ XrResult xrPollEvent(XrInstance h, XrEventDataBuffer *e) {
     return XR_SUCCESS;
 }
 XrResult xrBeginSession(XrSession s, const XrSessionBeginInfo *info) { return XR_SUCCESS; }
-XrResult xrEndSession(XrSession s) { return XR_SUCCESS; }
+XrResult xrEndSession(XrSession s) {
+    assert(!insideFrame && !imageHeld);
+    return XR_SUCCESS;
+}
 static XrTime nextTime;
 XrResult xrWaitFrame(XrSession s, const XrFrameWaitInfo *info, XrFrameState *f) {
+    assert(!insideFrame && running);
     f->predictedDisplayTime = nextTime;
     f->predictedDisplayPeriod = 14000000;
     nextTime += f->predictedDisplayPeriod;
-    f->shouldRender = 1;
+    f->shouldRender = !hiddenFrames;
+    if (hiddenFrames) --hiddenFrames;
     return XR_SUCCESS;
 }
-XrResult xrBeginFrame(XrSession s, const XrFrameBeginInfo *info) { return XR_SUCCESS; }
+XrResult xrBeginFrame(XrSession s, const XrFrameBeginInfo *info) {
+    assert(!insideFrame);
+    insideFrame = 1;
+    return XR_SUCCESS;
+}
+XrResult xrEndFrame(XrSession s, const XrFrameEndInfo *end) {
+    assert(insideFrame && !imageHeld && end->displayTime == frame.predictedDisplayTime);
+    insideFrame = 0;
+    if (!frame.shouldRender) {
+        assert(!end->layerCount && !end->layers);
+        ++emptyFrames;
+        sessionEvents = afterHidden;
+    } else {
+        assert(end->layerCount == (unsigned)anchored);
+    }
+    return XR_SUCCESS;
+}
 XrResult xrLocateViews(XrSession s, const XrViewLocateInfo *info, XrViewState *vs,
                        uint32_t n, uint32_t *out, XrView *v) {
     vs->viewStateFlags = XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
@@ -95,17 +125,37 @@ XrResult xrDestroySwapchain(XrSwapchain c) { abort(); }
 XrResult xrEnumerateSwapchainImages(XrSwapchain c, uint32_t n, uint32_t *out,
                                    XrSwapchainImageBaseHeader *images) { abort(); }
 XrResult xrAcquireSwapchainImage(XrSwapchain c, const XrSwapchainImageAcquireInfo *info, uint32_t *i) {
+    assert(frame.shouldRender && insideFrame && !imageHeld);
+    imageHeld = 1;
     *i = 0;
     return XR_SUCCESS;
 }
 XrResult xrWaitSwapchainImage(XrSwapchain c, const XrSwapchainImageWaitInfo *info) { return XR_SUCCESS; }
-void glBindFramebuffer(GLenum t, GLuint f) {}
+XrResult xrReleaseSwapchainImage(XrSwapchain c, const XrSwapchainImageReleaseInfo *info) {
+    assert(imageHeld);
+    imageHeld = 0;
+    return XR_SUCCESS;
+}
+void glFlush(void) { assert(imageHeld); }
+void glBindFramebuffer(GLenum t, GLuint f) { assert(imageHeld); }
 GLenum glCheckFramebufferStatus(GLenum t) { return GL_FRAMEBUFFER_COMPLETE; }
 static void mock_attach(GLenum t, GLenum a, GLuint b, GLint c, GLint d, GLsizei e) {}
 
 static void visible_frame(void) {
-    assert(begin() && acquired);
-    acquired = 0; // No rendering or presentation on the host.
+    assert(begin() && imageHeld);
+    assert(finish(1) && !insideFrame); // Submit a panel without game overlays.
+}
+
+static void hidden_frames(void) {
+    hiddenFrames = 3;
+    visible_frame();
+    assert(emptyFrames == 3 && pumping >= 3);
+    // Stop while hidden. We must process the events before another wait.
+    static const XrSessionState quit[] = {XR_SESSION_STATE_STOPPING, XR_SESSION_STATE_EXITING, 0};
+    afterHidden = quit;
+    hiddenFrames = 1;
+    assert(!begin());
+    assert(emptyFrames == 4 && !running && !insideFrame);
 }
 
 static void recenter(void) {
@@ -289,5 +339,6 @@ int main(void) {
     running = 1;
     nextTime = frame.predictedDisplayTime + frame.predictedDisplayPeriod;
     recenter();
+    hidden_frames();
     puts("Quest OpenXR checks passed");
 }

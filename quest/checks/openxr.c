@@ -536,6 +536,58 @@ static void camera_switch(void) {
     assert(fabsf(heading()) < .001f);
 }
 
+static void apartment_camera(void) {
+    const uint32_t missionName = 0xe000, tracks = 0xf000;
+    MEM32(MISSION + 0x68) = missionName;
+    strcpy(hle_ptr(missionName), "mise13-zradce");
+    MEM32(0x63d2dc) = tracks;
+    MEM32(0x63d2e0) = tracks + 3 * 0x64;
+    strcpy(hle_ptr(tracks), "Zametani.tck");
+    strcpy(hle_ptr(tracks + 0x64), "VykopnutiDveri.tck");
+    strcpy(hle_ptr(tracks + 2 * 0x64), "zradcezokna.TCK");
+    float base[16], actor[16];
+    const float outside[16] = {[0]=1, [5]=1, [10]=1, [14]=-2, [15]=1};
+    tracked = yaw_origin(identity, -.4f);
+    step(0);
+    for (int third = 0; third < 2; ++third) {
+        thirdPerson = third;
+        for (int clip = 1; clip <= 2; ++clip) {
+            MEM32(PLAYER + 0x70) = 0x201;
+            MEM32(PLAYER + 0x40c) = 4;
+            MEM32(PLAYER + 0xe8) = clip;
+            MEM8(PLAYER + 0xada) = 1;
+            assert(!quest_character_view() && !quest_first_person());
+            step(1);
+            if (clip == 1) MEM8(PLAYER + 0xada) = 0; // Door opens before the kick ends.
+            step(0);
+            assert(thirdPerson == third && !quest_first_person());
+            assert(fabsf(head_yaw(view_origin(), tracked, 0)) < .001f);
+            memcpy(base, outside, sizeof base);
+            assert(!player_pov(CAM, base, actor, 1));
+            assert(!memcmp(base, outside, sizeof base) && !door.active);
+            // person_stopanim can leave the last track index in place.
+            MEM32(PLAYER + 0x40c) = 1;
+            MEM8(PLAYER + 0xada) = 0;
+            assert(quest_character_view() && quest_first_person() == !third);
+            assert(player_pov(CAM, base, actor, 1) == (third ? 0 : MODEL));
+        }
+    }
+    thirdPerson = 0;
+    MEM32(PLAYER + 0x40c) = 4;
+    MEM32(PLAYER + 0xe8) = 0;
+    assert(quest_first_person()); // Unrelated motion in the same mission.
+    MEM32(PLAYER + 0xe8) = UINT32_MAX;
+    assert(quest_first_person());
+    MEM32(PLAYER + 0xe8) = 1;
+    strcpy(hle_ptr(missionName), "mise19-banka");
+    assert(quest_first_person());
+    MEM32(MISSION + 0x68) = MEM32(0x63d2dc) = MEM32(0x63d2e0) = 0;
+    MEM32(PLAYER + 0x40c) = 1;
+    MEM32(PLAYER + 0x70) = 0;
+    tracked = identity;
+    step(0);
+}
+
 static void stick_turns(void) {
     // A flick gets exactly one step, even when held across frames.
     for (int i = 0; i < TURN_COUNT; ++i) {
@@ -719,6 +771,7 @@ int main(void) {
     hit_reactions();
     foot_actions();
     camera_switch();
+    apartment_camera();
     stick_turns();
     hand_tracking();
     focus_loss();

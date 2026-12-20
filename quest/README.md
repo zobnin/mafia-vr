@@ -266,6 +266,10 @@ camera's character fade does not affect the held item in first person.
 Third person restores the full player model and the game's exterior
 camera with head tracking.
 
+In Carlo's apartment (`mise13-zradce`), you see Tommy in third person
+when he kicks in the door and climbs out the window. Your selected walking
+view returns after each animation.
+
 In **09-05 A Trip to the Country – Return Journey**, Tommy fires from
 the truck bed while Paulie drives. Press the right trigger to shoot and
 B to reload. In stereo, click the right stick to switch views. Aim with

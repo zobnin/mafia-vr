@@ -1049,6 +1049,21 @@ static void frame_matrix(uint32_t node, float world[16]) {
     memcpy(world, hle_ptr(node + 0x10), 16*sizeof(float));
 }
 
+// In Carlo's apartment person_playanim (0x585e80) leaves the walking
+// pose at +0x70 alone. Action 4 uses a motion track indexed at +0xe8
+// (0x573b39). The door script unlocks early and the window script
+// explicitly stops the track, so follow the action rather than a timer.
+static int apartment_animation(uint32_t player) {
+    if (MEM32(player + 0x40c) != 4) return 0;
+    uint32_t name = MEM32(MEM32(0x63788c) + 0x68);
+    if (!name || strcasecmp(hle_ptr(name), "mise13-zradce")) return 0;
+    uint32_t first = MEM32(0x63d2dc), end = MEM32(0x63d2e0);
+    uint32_t index = MEM32(player + 0xe8);
+    if (!first || end <= first || index >= (end - first) / 0x64) return 0;
+    const char *track = hle_ptr(first + index * 0x64);
+    return !strcasecmp(track, "VykopnutiDveri.tck") || !strcasecmp(track, "ZradceZOkna.tck");
+}
+
 // Resolve the current model each frame. Mission changes and entering a
 // vehicle can replace both the model and its parent.
 static uint32_t player_pov(uint32_t camera, float base[16], float actor[16], int rendering) {
@@ -1073,6 +1088,7 @@ static uint32_t player_pov(uint32_t camera, float base[16], float actor[16], int
     uint32_t animation = MEM32(player + 0x70);
     enum PlayerView view = player_view(MEM32(game + 0x5c), car != 0, attached != 0,
                                        cockpit, thirdPerson, animation);
+    if (view == WALKING && apartment_animation(player)) view = NATIVE_VIEW;
     if (rendering) {
         int outside = door.exterior;
         door_view(&door, view, SDL_GetTicks(), base);
@@ -1137,12 +1153,6 @@ static XrPosef tracking_origin(void) {
     return pose;
 }
 
-static XrPosef view_origin(void) {
-    // Both walking cameras inherit the yaw already applied to the player.
-    // In third person only new headset motion is relative to that heading.
-    return quest_character_view() ? yaw_origin(tracking_origin(), -bodyYaw) : tracking_origin();
-}
-
 // Debug input uses the recentered tracking space so turning the headset
 // leaves the virtual controller still, just like a stationary Touch.
 static int right_pose(XrPosef *out) {
@@ -1165,17 +1175,29 @@ static int right_pose(XrPosef *out) {
     return 1;
 }
 
-int quest_character_view(void) {
+static uint32_t camera_character(void) {
     if (!stereo || door.exterior) return 0;
     enum TouchMode mode = fam_touch_mode();
     if (mode != TOUCH_FOOT && mode != TOUCH_GUNNER) return 0;
     uint32_t game = player_game();
     uint32_t player = game ? MEM32(game + 0xe4) : 0;
     if (!player || MEM32(game + 0x54) != player) return 0;
-    if (mode == TOUCH_GUNNER) return 1;
+    if (mode == TOUCH_GUNNER) return player;
     // Input and the player tick can run before the first exterior draw.
-    return MEM32(game + 0x5c) == WALK_VIEW && !MEM32(game + 0x58) &&
-           !vehicle_transition(MEM32(player + 0x70));
+    if (MEM32(game + 0x5c) != WALK_VIEW || MEM32(game + 0x58) ||
+        vehicle_transition(MEM32(player + 0x70))) return 0;
+    return player;
+}
+
+static XrPosef view_origin(void) {
+    // Both walking cameras inherit the yaw already applied to the player,
+    // even while the script temporarily takes over movement and aim.
+    return camera_character() ? yaw_origin(tracking_origin(), -bodyYaw) : tracking_origin();
+}
+
+int quest_character_view(void) {
+    uint32_t player = camera_character();
+    return player && !apartment_animation(player);
 }
 
 int quest_first_person(void) {

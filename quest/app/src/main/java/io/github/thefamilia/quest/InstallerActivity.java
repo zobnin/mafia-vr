@@ -3,7 +3,9 @@ package io.github.thefamilia.quest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
 import android.text.format.Formatter;
@@ -14,6 +16,7 @@ import android.widget.*;
 
 import java.io.*;
 import java.util.List;
+import java.util.Locale;
 import java.util.zip.ZipException;
 
 public final class InstallerActivity extends Activity {
@@ -59,6 +62,14 @@ public final class InstallerActivity extends Activity {
         }
     }
     private static Job job;
+
+    @Override protected void attachBaseContext(Context base) {
+        super.attachBaseContext(base);
+        // Keep Android's Cancel label and file sizes in English in the launcher only.
+        Configuration config = new Configuration();
+        config.setLocale(Locale.ENGLISH);
+        applyOverrideConfiguration(config);
+    }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -142,7 +153,7 @@ public final class InstallerActivity extends Activity {
     private void start(GameImport.Input input) {
         if (job != null) return;
         Job current = job = new Job(input != null);
-        android.content.Context context = getApplicationContext();
+        Context context = getApplicationContext();
         File root = base;
         new Thread(() -> {
             try (FileOutputStream lock = GameStorage.acquire(context)) {

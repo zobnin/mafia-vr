@@ -37,6 +37,32 @@ void __real_recomp_game_005937B0(void) {
     }
 }
 void __real_recomp_game_004F0620(void) {}
+
+static int profile_applied;
+void recomp_game_00607A60_orig(void) {
+    uint32_t table=g_ecx+0x1f4;
+    assert(MEM16(BIND(table,C_FIRE)+4)==DEV_NONE);
+    assert(MEM16(BIND(table,C_FIRE+SECOND)+6)==BTN(B_RT));
+    assert(MEM16(BIND(table,C_ACTION)+4)==2);
+    assert(MEM16(BIND(table,C_ACTION+SECOND)+6)==BTN(B_Y));
+    assert(default_axis(table,C_ACCELERATE,AX_RT,HALF_POS));
+    assert(default_axis(table,C_BRAKE,AX_LT,HALF_POS));
+    profile_applied++;
+}
+
+static void touch_profile(void) {
+    g_ecx=0x13000;
+    uint32_t table=g_ecx+0x1f4;
+    set(table,&(pad_bind){C_FIRE,BTN(B_B),0});
+    set(table,&(pad_bind){C_FIRE+SECOND,BTN(B_Y),0});
+    set(table,&(pad_bind){C_ACCELERATE+SECOND,AX_LY,HALF_NEG});
+    MEM16(BIND(table,C_ACTION)+4)=2;
+    uint8_t saved[NUM*12];
+    memcpy(saved,hle_ptr(table),sizeof saved);
+    fam_native_apply_controls();
+    assert(profile_applied==1 && !memcmp(saved,hle_ptr(table),sizeof saved));
+}
+
 uint32_t hle_call_guest(uint32_t addr, int n, const uint32_t *args) {
     if (addr == 0x57ec20) {
         assert(g_ecx == PLAYER && n == 0 && MEM8(PLAYER + 0x230));
@@ -233,9 +259,13 @@ XrResult xrLocateSpace(XrSpace space, XrSpace base, XrTime time, XrSpaceLocation
     return XR_SUCCESS;
 }
 
+TouchLayout layouts[LAYOUT_COUNT]={DEFAULT_LAYOUT,DEFAULT_LAYOUT};
+TouchCapture capture_button;
+void layout_finish(int key) { assert(0); }
 QuestDisplay display;
 void display_save(void) {}
 void display_labels(void) {}
+void layout_labels(void) {}
 void fam_update_output_rect(void) {}
 int fam_in_game(void) { return 1; }
 int fam_menu_focus(MenuFocus *focus) { return 0; }
@@ -789,6 +819,7 @@ static void focus_loss(void) {
 
 int main(void) {
     g_mem_base = (ptrdiff_t)guest;
+    touch_profile();
     MEM32(0x63788c) = MISSION;
     MEM32(MISSION + 0x24) = GAME;
     MEM32(GAME + 0xe4) = MEM32(GAME + 0x54) = PLAYER;

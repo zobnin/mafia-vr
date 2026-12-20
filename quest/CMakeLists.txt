@@ -72,7 +72,7 @@ target_compile_definitions(main PRIVATE FAMILIA_QUEST)
 target_link_options(main PRIVATE -Wl,--wrap=recomp_ls3df_10062030 -Wl,--wrap=recomp_ls3df_10072100
     -Wl,--wrap=recomp_ls3df_10009890
     -Wl,--wrap=recomp_game_005E0AD0 -Wl,--wrap=recomp_game_005E0D40
-    -Wl,--wrap=recomp_game_005E14A0 -Wl,--wrap=recomp_game_005EAD50
+    -Wl,--wrap=recomp_game_005EAD50
     -Wl,--wrap=recomp_game_00603880
     -Wl,--wrap=recomp_game_005ED190 -Wl,--wrap=recomp_game_005ED400
     -Wl,--wrap=recomp_game_004F0620 -Wl,--wrap=recomp_game_005937B0

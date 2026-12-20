@@ -9,7 +9,8 @@
  * joystick, the car controls while they still hold the stock joystick
  * defaults. Keyboard primaries stay; the gamepad takes the second column, and
  * the one-column controls. Anything the player rebinds in Options > Controls
- * is kept, since a group is filled only once.
+ * is kept, since a group is filled only once. Quest remaps physical inputs
+ * before the virtual pad and supplies its own fixed pad table at apply time.
  *
  * The layout follows the console one (and the community Steam Input layout
  * for the PC game): the controller is an Xbox 360 pad (dinput8.c's joystick).
@@ -93,6 +94,21 @@ static void set(uint32_t table, const pad_bind *b) {
 /* void G_LoadSaveClass::ApplyControls()  -- Game.exe 0x607A60, thiscall */
 void fam_native_apply_controls(void) {
     uint32_t table = g_ecx + 0x1F4;                       /* bindings[NUM_CONTROLS] */
+#ifdef FAMILIA_QUEST
+    /* ApplyControls copies the entries to C_controls. Old PC joystick
+     * overrides must not trigger a second action or bypass the Touch editor.
+     * Restore the profile immediately so its saved bindings stay intact. */
+    unsigned char saved[NUM * 12];
+    memcpy(saved, hle_ptr(table), sizeof saved);
+    for (int i = 0; i < NUM; ++i) {
+        uint32_t e = BIND(table, i);
+        if (MEM16(e + 4) == DEV_JOY) memset(hle_ptr(e), 0, 12);
+    }
+    for (size_t i = 0; i < sizeof k_foot / sizeof *k_foot; ++i) set(table, &k_foot[i]);
+    for (size_t i = 0; i < sizeof k_car / sizeof *k_car; ++i) set(table, &k_car[i]);
+    recomp_game_00607A60_orig();
+    memcpy(hle_ptr(table), saved, sizeof saved);
+#else
     int foot_has_pad = 0;
     for (int i = 0; i < CAR_FIRST; i++) if (MEM16(BIND(table, i) + 4) == DEV_JOY) foot_has_pad = 1;
     /* the car's stock second column binds the joystick's Y axis to the pedals */
@@ -103,6 +119,7 @@ void fam_native_apply_controls(void) {
     if (!foot_has_pad || car_stock)
         fprintf(stderr, "[controls] gamepad bindings added:%s%s\n", !foot_has_pad ? " on foot" : "", car_stock ? " car" : "");
     recomp_game_00607A60_orig();
+#endif
 }
 
 #ifdef FAMILIA_QUEST

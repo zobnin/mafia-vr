@@ -49,7 +49,7 @@ static XrPosef tracking_origin(void);
 static int inSeries;
 static float testRay[6], testCamera[16];
 static int testShot, testWound;
-static int running, acquired, stereo, anchored, test, flat;
+static int running, acquired, stereo, anchored, test;
 int quest_stereo(void) { return stereo; }
 static int levelTest;
 static int turnTest, tiltTest, rollTest;
@@ -379,6 +379,7 @@ static void update_haptics(int enabled) {
 static void suspend_input(void) {
     update_haptics(0);
     waitForStick = 1;
+    if (capture_button.state) capture_button.state=CAPTURE_RELEASE;
     // A simulated flick bypasses the hardware neutral check on resume.
     testKey[0] = 0;
     testWound = 0;
@@ -447,17 +448,28 @@ static void sample_input(int *b, float *axis) {
     if (test) test_input(b, axis);
     touch_transition(&touch, b, axis, fam_touch_mode());
     update_haptics(synced && touch_playing(touch.mode));
+    if (capture_button.state) {
+        if (touch.mode==TOUCH_MENU) {
+            touch_capture(&touch,b,axis);
+            return;
+        }
+        capture_button.state=CAPTURE_IDLE;
+    }
     Uint32 now = SDL_GetTicks();
     int queued = skip.pending;
     touch_fade(&skip, &touch, b, frameFade, now);
     if (test && queued != skip.pending)
         fprintf(stderr, "[skip] %s mode %d fade %d\n", skip.pending ? "queued" : "cleared", touch.mode, frameFade);
     frameFade = 0;
-    int character = quest_character_view() && !flat && frame.shouldRender;
+    int character = quest_character_view() && !display.flat && frame.shouldRender;
     float rightY = axis[SDL_CONTROLLER_AXIS_RIGHTY]; // Before weapon selection consumes Y.
+    enum TouchClick click = touch_clicks(&touch, b, axis, now, character);
     touch_modifier(&touch, b, axis, now, character);
-    enum TouchClick click = touch_clicks(&touch, b, now, character);
-    if (click == CLICK_SCREEN) { flat = !flat; anchored = 0; }
+    if (click == CLICK_SCREEN) {
+        display.flat = !display.flat;
+        anchored = 0;
+        if (touch.mode == TOUCH_MENU) layout_labels();
+    }
     if (click == CLICK_VIEW) {
         thirdPerson = !thirdPerson;
         pendingTurn = 0;
@@ -467,7 +479,7 @@ static void sample_input(int *b, float *axis) {
     static XrTime last;
     float dt = last ? (frame.predictedDisplayTime-last)*1.e-9f : frame.predictedDisplayPeriod*1.e-9f;
     last = frame.predictedDisplayTime;
-    int walking = character && touch.mode == TOUCH_FOOT && !flat && !thirdPerson;
+    int walking = character && touch.mode == TOUCH_FOOT && !display.flat && !thirdPerson;
     swing_control(walking, &axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT], dt);
     dt = fmaxf(.001f, fminf(dt, .05f));
     if (walking && !display.snap_degrees) {
@@ -850,7 +862,7 @@ static int begin(int movie) {
     XR(xrLocateSpace(head, local, frame.predictedDisplayTime, &loc));
     const uint64_t valid = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
     if ((loc.locationFlags & valid) == valid) update_anchor(loc.pose);
-    if (anchored && !flat && (loc.locationFlags & valid) == valid && fam_in_game()) {
+    if (anchored && !display.flat && (loc.locationFlags & valid) == valid && fam_in_game()) {
         tracked = loc.pose;
         XrViewLocateInfo vi = {XR_TYPE_VIEW_LOCATE_INFO,
             .viewConfigurationType=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,

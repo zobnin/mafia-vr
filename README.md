@@ -21,8 +21,9 @@ tested.
 **First-person hands are currently visible only in the car**, on the
 steering wheel. On foot, you see only the weapon you’re holding.
 
-See the [full Touch controls](quest/README.md#controls-and-rendering) for
-movement, weapons, driving and camera options.
+Open **Options → Controls** to [remap Touch buttons](quest/README.md#remap-touch-buttons)
+separately on foot and in a car. See the [default controls](quest/README.md#default-controls)
+for movement, weapons, driving and camera options.
 
 ## Quest 3 performance
 

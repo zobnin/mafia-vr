@@ -120,8 +120,31 @@ launch, move the cursor onto **OK** with the right stick and click the
 right trigger to accept the default profile name. Press **A** on the right
 controller to skip a cutscene. A tap during the opening fade is queued
 until the scene accepts it. Release A between scenes. The left Menu
-button pauses the game. Touch emulates a gamepad
-with the following defaults.
+button pauses the game.
+
+### Remap Touch buttons
+
+Open **Options → Controls** from the main menu or while paused. Select
+**On Foot** or **In a Car** with the left stick and A. Highlight an action,
+press and release A, then press the Touch button, grip, trigger or stick
+click you want to use. The two actions swap buttons. Press the left Menu
+button to cancel while waiting for input.
+
+The map button also controls the right-stick shortcuts. On foot in VR, the
+view button switches cameras on a tap and shows objectives on a hold.
+On the virtual screen, press it once for objectives. The on-foot hints
+show the weapon controls for the current screen mode. Assigning
+a pedal to a digital button gives full throttle or braking when pressed.
+Stick directions, tracked aiming, menu navigation, cutscene skipping and
+the two-stick screen shortcut stay fixed. **Guide** lists menu controls
+and VR gestures.
+
+Changes take effect immediately and persist across game profiles in
+`userdata/quest-controls.cfg`. **Reset on foot** and **Reset car** each
+restore only the current page. Quest leaves the original profile's PC
+bindings intact and uses its own Touch layout.
+
+### Default controls
 
 | Touch input | On foot | In a car |
 |---|---|---|

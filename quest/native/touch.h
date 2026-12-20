@@ -3,14 +3,15 @@
 #include <math.h>
 #include <SDL2/SDL_gamecontroller.h>
 #include "quest.h"
+#include "layout.h"
 
 typedef struct {
     enum TouchMode mode;
     Uint32 down, blocked;
     int a_held, modifier, map_tap, map_open, direction, stick_held;
     Uint32 a_at, map_at;
-    int click, switching;
-    Uint32 click_at;
+    int click, switching, view_held;
+    Uint32 click_at, view_at;
     float steer, gas, brake, walk_x, walk_y;
 } TouchState;
 
@@ -84,7 +85,7 @@ static inline void touch_modifier(TouchState *s, int *b, float *axis, Uint32 now
         return;
     }
     int playing = touch_playing(s->mode);
-    // Physical X is always the map modifier. A drives the virtual pad's
+    // Logical X is the map modifier. Logical A drives the virtual pad's
     // existing X binding (jump on foot, handbrake in a car) immediately.
     int modifier = playing && b[SDL_CONTROLLER_BUTTON_X];
     if (playing) {
@@ -172,33 +173,86 @@ static inline void touch_analog(TouchState *s, const float *axis, float dt) {
 
 enum TouchClick { CLICK_NONE, CLICK_SCREEN, CLICK_VIEW };
 
-/* A short R3 click in stereo on foot or in the truck bed changes view on release.
- * Holding it passes objectives to the game. Both clicks always take
- * precedence and consume both releases. */
-static inline enum TouchClick touch_clicks(TouchState *s, int *b, Uint32 now, int vrCharacter) {
-    const int left = SDL_CONTROLLER_BUTTON_LEFTSTICK, right = SDL_CONTROLLER_BUTTON_RIGHTSTICK;
-    int both = b[left] && b[right];
-    int down = b[left] ? left : b[right] ? right : 0;
-    b[left] = b[right] = 0;
-    if (s->switching) {
-        if (!down) s->switching = 0;
-        return CLICK_NONE;
+static const int touch_buttons[TK_COUNT] = {
+    SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B, SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_Y,
+    SDL_CONTROLLER_BUTTON_LEFTSHOULDER, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, -1, -1,
+    SDL_CONTROLLER_BUTTON_LEFTSTICK, SDL_CONTROLLER_BUTTON_RIGHTSTICK
+};
+
+static inline float touch_value(int key, const int *b, const float *axis) {
+    if (key==TK_LT) return axis[SDL_CONTROLLER_AXIS_TRIGGERLEFT];
+    if (key==TK_RT) return axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT];
+    return b[touch_buttons[key]];
+}
+
+// Wait for the press used to enter the editor to end. Consume the chosen
+// key through release so B cannot close the menu and RT cannot click again.
+static inline void touch_capture(TouchState *s, int *b, float *axis) {
+    int key=-1, held=0;
+    for (int i=0; i<TK_COUNT; ++i) {
+        float value=touch_value(i,b,axis);
+        if (value>.15f) ++held;
+        if (value>.5f) key=i;
     }
-    if (both) {
-        s->switching = 1;
-        s->click = 0;
-        return CLICK_SCREEN;
+    if (held>1) capture_button.state=CAPTURE_RELEASE;
+    if (b[SDL_CONTROLLER_BUTTON_START] || (capture_button.state==CAPTURE_READY && key>=0)) {
+        s->blocked|=s->down;
+        layout_finish(b[SDL_CONTROLLER_BUTTON_START] ? -1 : key);
+    } else if (!held) capture_button.state=CAPTURE_READY;
+    memset(b,0,SDL_CONTROLLER_BUTTON_MAX*sizeof *b);
+    memset(axis,0,SDL_CONTROLLER_AXIS_MAX*sizeof *axis);
+}
+
+static inline void touch_remap(const TouchLayout *layout, int *b, float *axis) {
+    float values[TK_COUNT];
+    for (int i=0; i<TK_COUNT; ++i) values[i]=touch_value(layout->key[i],b,axis);
+    for (int i=0; i<TK_COUNT; ++i) {
+        if (i==TK_LT || i==TK_RT) continue;
+        b[touch_buttons[i]]=values[i]>.5f;
     }
-    if (s->mode == TOUCH_CUTSCENE) return CLICK_NONE;
-    enum TouchClick result = CLICK_NONE;
-    if (s->click != down) {
-        if (vrCharacter && s->click == right && now - s->click_at < 350)
-            result = CLICK_VIEW;
-        else if (s->click) b[s->click] = 1;
-        s->click = down;
-        s->click_at = now;
-    }
-    Uint32 delay = vrCharacter && down == right ? 350 : 80;
-    if (down && now - s->click_at >= delay) b[down] = 1;
+    // Preserve analog travel for the pedals, including swapped triggers.
+    axis[SDL_CONTROLLER_AXIS_TRIGGERLEFT]=values[TK_LT];
+    axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT]=values[TK_RT];
+}
+
+// The two physical sticks always switch screens. Give a single click
+// 80 ms to become a chord. View and map already wait for release and
+// the map modifier must be available immediately for stick directions.
+static inline enum TouchClick touch_clicks(TouchState *s, int *b, float *axis,
+                                           Uint32 now, int vrCharacter) {
+    const int left=SDL_CONTROLLER_BUTTON_LEFTSTICK, right=SDL_CONTROLLER_BUTTON_RIGHTSTICK;
+    int both=b[left] && b[right];
+    int down=b[left] ? left : b[right] ? right : 0;
+    enum TouchClick result=CLICK_NONE;
+    const TouchLayout *layout=&layouts[s->mode==TOUCH_CAR ? LAYOUT_CAR : LAYOUT_FOOT];
+    if (s->switching || both) {
+        if (!s->switching) result=CLICK_SCREEN;
+        s->switching=!!down;
+        s->click=s->view_held=s->map_tap=0;
+        b[left]=b[right]=0;
+    } else if (touch_playing(s->mode)) {
+        if (down==touch_buttons[layout->key[TK_X]] ||
+            (vrCharacter && down==touch_buttons[layout->key[TK_R3]])) down=0;
+        if (s->click!=down) {
+            if (s->click) b[s->click]=1;
+            s->click=down;
+            s->click_at=now;
+        }
+        if (down && now-s->click_at<80) b[down]=0;
+    } else b[left]=b[right]=0;
+    if (!touch_playing(s->mode)) return result;
+
+    touch_remap(layout,b,axis);
+    // The view button has two roles in VR. A short tap switches camera
+    // on release, a long press passes objectives to the virtual pad.
+    if (vrCharacter && result!=CLICK_SCREEN) {
+        if (b[right] && !s->view_held) s->view_at=now;
+        int released=s->view_held && !b[right];
+        s->view_held=b[right];
+        if (now-s->view_at<350) {
+            if (released) result=CLICK_VIEW;
+            b[right]=0;
+        } else if (released) b[right]=1;
+    } else s->view_held=0;
     return result;
 }

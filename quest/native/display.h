@@ -10,12 +10,14 @@ typedef struct {
     float rates[MAX_RATES];
     int count, rate_count, selected, rate, default_rate;
     int crosshair, snap_degrees, changed;
+    int flat; // Virtual screen for this session.
 } QuestDisplay;
 
 extern QuestDisplay display;
 void display_load(void);
 void display_save(void);
 void display_labels(void);
+void layout_labels(void);
 
 // The main menu has 30-unit hit boxes on a 25-unit pitch. Font 1's
 // visible capitals occupy roughly 16%..78% of each box. Centre the

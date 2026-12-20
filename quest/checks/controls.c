@@ -5,11 +5,19 @@
 
 #define KEY(name) (1u << SDL_CONTROLLER_BUTTON_##name)
 
+TouchLayout layouts[LAYOUT_COUNT]={DEFAULT_LAYOUT,DEFAULT_LAYOUT};
+TouchCapture capture_button;
 static TouchState state;
 static FadeSkip skip;
 static int fading;
 static float axes[SDL_CONTROLLER_AXIS_MAX];
 static int switched, camera, flat;
+static int captured;
+
+void layout_finish(int key) {
+    captured=key;
+    capture_button.state=CAPTURE_IDLE;
+}
 
 static void analog_tests(void) {
     TouchState car = {.mode=TOUCH_CAR}, fast = car;
@@ -42,17 +50,83 @@ static Uint32 frame(enum TouchMode mode, Uint32 ms, Uint32 keys, float x, float 
     for (int i = 0; i <= SDL_CONTROLLER_BUTTON_DPAD_RIGHT; ++i) b[i] = (keys >> i) & 1;
     axes[SDL_CONTROLLER_AXIS_RIGHTX] = x;
     axes[SDL_CONTROLLER_AXIS_RIGHTY] = y;
+    axes[SDL_CONTROLLER_AXIS_TRIGGERLEFT] = 0;
     axes[SDL_CONTROLLER_AXIS_TRIGGERRIGHT] = rt;
     touch_transition(&state, b, axes, mode);
+    if (capture_button.state) touch_capture(&state,b,axes);
     touch_fade(&skip, &state, b, fading, ms);
     int character = (mode == TOUCH_FOOT || mode == TOUCH_GUNNER) && !flat;
+    enum TouchClick click = touch_clicks(&state, b, axes, ms, character);
     touch_modifier(&state, b, axes, ms, character);
-    enum TouchClick click = touch_clicks(&state, b, ms, character);
     switched += click == CLICK_SCREEN;
     camera += click == CLICK_VIEW;
     Uint32 result = 0;
     for (int i = 0; i <= SDL_CONTROLLER_BUTTON_DPAD_RIGHT; ++i) if (b[i]) result |= 1u << i;
     return result;
+}
+
+static void layout_tests(void) {
+    TouchLayout *foot=&layouts[LAYOUT_FOOT], *car=&layouts[LAYOUT_CAR];
+    assert(layout_parse(foot,"1023456789"));
+    assert(!layout_parse(foot,"0123456788"));
+    assert(!layout_parse(foot,"012345678"));
+    assert(!layout_parse(foot,"012345678x"));
+    assert(frame(TOUCH_FOOT,19000,KEY(A),0,0,0)==KEY(B));
+    assert(frame(TOUCH_FOOT,19010,KEY(B),0,0,0)==KEY(X));
+    assert(frame(TOUCH_CAR,19020,KEY(A),0,0,0)==KEY(X));
+    assert(frame(TOUCH_CAR,19030,KEY(B),0,0,0)==KEY(B));
+    assert(frame(TOUCH_CUTSCENE,19040,KEY(A),0,0,0)==KEY(A));
+    assert(!frame(TOUCH_MENU,19050,0,0,0,0));
+    assert(frame(TOUCH_MENU,19060,KEY(A),0,0,0)==KEY(A));
+    *foot=(TouchLayout)DEFAULT_LAYOUT;
+    assert(frame(TOUCH_FOOT,19070,KEY(B),0,0,0)==KEY(B));
+
+    // The map modifier and the short/long view gesture follow their new
+    // buttons. Only the two physical stick clicks can switch screens.
+    int views=camera, screens=switched;
+    layout_assign(foot,TK_X,TK_R3);
+    assert(frame(TOUCH_FOOT,19100,KEY(RIGHTSTICK),0,-1,0)==KEY(DPAD_UP));
+    assert(!frame(TOUCH_FOOT,19110,0,0,0,0));
+    assert(!frame(TOUCH_FOOT,19120,KEY(X),0,0,0));
+    assert(!frame(TOUCH_FOOT,19150,0,0,0,0) && camera==views+1);
+    assert(!frame(TOUCH_FOOT,19200,KEY(X),0,0,0));
+    assert(frame(TOUCH_FOOT,19550,KEY(X),0,0,0)==KEY(RIGHTSTICK));
+    frame(TOUCH_FOOT,19560,0,0,0,0);
+    assert(!frame(TOUCH_FOOT,19570,KEY(RIGHTSTICK),0,0,0));
+    assert(!frame(TOUCH_FOOT,19580,KEY(RIGHTSTICK)|KEY(LEFTSTICK),0,0,0));
+    assert(!frame(TOUCH_FOOT,19590,0,0,0,0));
+    assert(camera==views+1 && switched==screens+1);
+
+    layout_assign(foot,TK_RT,TK_RG);
+    assert(frame(TOUCH_GUNNER,19600,0,0,0,.75f)==KEY(RIGHTSHOULDER));
+    assert(!axes[SDL_CONTROLLER_AXIS_TRIGGERRIGHT]);
+    assert(!frame(TOUCH_GUNNER,19610,KEY(RIGHTSHOULDER),0,0,0));
+    assert(axes[SDL_CONTROLLER_AXIS_TRIGGERRIGHT]==1);
+    layout_assign(car,TK_RT,TK_LT);
+    assert(!frame(TOUCH_CAR,19620,0,0,0,.64f));
+    assert(!axes[SDL_CONTROLLER_AXIS_TRIGGERRIGHT] && axes[SDL_CONTROLLER_AXIS_TRIGGERLEFT]==.64f);
+
+    // Release the selecting A first. Ignore chords, cancel with Menu,
+    // and never pass a captured B or right trigger back to navigation.
+    capture_button.state=CAPTURE_RELEASE;
+    assert(!frame(TOUCH_MENU,19700,KEY(A),0,0,0));
+    assert(capture_button.state==CAPTURE_RELEASE);
+    assert(!frame(TOUCH_MENU,19710,0,0,0,0));
+    assert(capture_button.state==CAPTURE_READY);
+    assert(!frame(TOUCH_MENU,19720,KEY(B)|KEY(Y),0,0,0));
+    assert(!frame(TOUCH_MENU,19730,KEY(Y),0,0,0));
+    assert(capture_button.state==CAPTURE_RELEASE);
+    assert(!frame(TOUCH_MENU,19740,0,0,0,0));
+    assert(!frame(TOUCH_MENU,19750,KEY(B),0,0,0) && captured==TK_B);
+    assert(!frame(TOUCH_MENU,19760,KEY(B),0,0,0));
+    capture_button.state=CAPTURE_READY;
+    assert(!frame(TOUCH_MENU,19770,0,0,0,.8f) && captured==TK_RT);
+    assert(!axes[SDL_CONTROLLER_AXIS_TRIGGERRIGHT]);
+    frame(TOUCH_MENU,19780,0,0,0,.8f);
+    assert(!axes[SDL_CONTROLLER_AXIS_TRIGGERRIGHT]);
+    capture_button.state=CAPTURE_READY;
+    assert(!frame(TOUCH_MENU,19790,KEY(START),0,0,0) && captured==-1);
+    assert(!frame(TOUCH_MENU,19800,KEY(START),0,0,0));
 }
 
 static void gunner_tests(void) {
@@ -278,5 +352,6 @@ int main(void) {
     assert(axes[SDL_CONTROLLER_AXIS_RIGHTX]==1);
     assert(!frame(TOUCH_FOOT,17600,0,0,0,0));
     gunner_tests();
+    layout_tests();
     puts("Touch controls passed");
 }

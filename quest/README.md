@@ -355,6 +355,13 @@ build/quest/check-armory
 cc -std=c11 -O2 -fno-strict-aliasing -DFAMILIA_QUEST -Ithird_party/pcrecomp/recomp32 -Ithird_party/pcrecomp/win32hle \
     quest/checks/umbrella.c runtime/native_umbrella.c -lm -o build/quest/check-umbrella
 build/quest/check-umbrella
+jdk=${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")}
+clang -std=gnu11 -O1 -g -fno-strict-aliasing -ffunction-sections -fdata-sections -Wl,--gc-sections -DFAMILIA_QUEST \
+    -Iquest/checks/host -Iquest/native -Iruntime -I"$jdk/include" -I"$jdk/include/linux" \
+    -Ithird_party/pcrecomp/recomp32 -Ithird_party/pcrecomp/win32hle \
+    -Ibuild/quest/deps/loader/prefab/modules/headers/include $(pkg-config --cflags sdl2) \
+    quest/checks/openxr.c -lm -lSDL2 -lGLESv2 -o build/quest/check-openxr
+build/quest/check-openxr
 ```
 
 A fresh debug launch accepts `--es test menu` to skip movies, `--es test park`

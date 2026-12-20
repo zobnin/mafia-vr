@@ -355,7 +355,6 @@ static void input(void) {
     if (click == CLICK_SCREEN) { flat = !flat; anchored = 0; }
     if (click == CLICK_VIEW && (state == XR_SESSION_STATE_FOCUSED || test)) {
         thirdPerson = !thirdPerson;
-        bodyYaw = 0;
         pendingTurn = 0;
         if (test) fprintf(stderr,"[pov] %s camera %s person\n",
                           touch.mode == TOUCH_GUNNER ? "truck" : "walking",thirdPerson ? "third" : "first");
@@ -1008,7 +1007,9 @@ static XrPosef tracking_origin(void) {
 }
 
 static XrPosef view_origin(void) {
-    return quest_first_person() ? yaw_origin(tracking_origin(), -bodyYaw) : tracking_origin();
+    // Both walking cameras inherit the yaw already applied to the player.
+    // In third person only new headset motion is relative to that heading.
+    return quest_character_view() ? yaw_origin(tracking_origin(), -bodyYaw) : tracking_origin();
 }
 
 // Debug input uses the recentered tracking space so turning the headset

@@ -184,6 +184,10 @@ Sun flares fade to transparent at their circular edges so the square
 corners of the original textures no longer brighten the scene.
 The virtual screen and prerecorded videos keep their original framing.
 
+At checkpoints such as 11-03 and 11-05, the screen stays black while the
+mission script moves Tommy out of a temporary car. The scene fades in
+with Tommy already on foot.
+
 The hanging chains at Salieri's, on the crane and at the factory entrance
 stay upright when you lean or turn your head. Lamp housings behave the same
 way. These flat objects turn horizontally as your character walks around

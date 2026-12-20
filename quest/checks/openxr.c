@@ -17,8 +17,41 @@ enum { MISSION = 0x1000, GAME = 0x2000, PLAYER = 0x6000, CAM = 0x8000, MODEL = 0
 void __real_recomp_game_005937B0(void) {}
 void __real_recomp_game_004F0620(void) {}
 uint32_t hle_call_guest(uint32_t addr, int n, const uint32_t *args) { return 0; }
-enum TouchMode fam_touch_mode(void) { return TOUCH_FOOT; }
+static enum TouchMode mode = TOUCH_FOOT;
+enum TouchMode fam_touch_mode(void) { return mode; }
 int fam_cutscene_playing(void) { return 0; }
+
+static uint32_t drawnFade;
+void __real_recomp_game_005FB060(void) { drawnFade = MEM32(g_ecx + 0x4478); }
+
+static uint32_t draw_fade(unsigned skipped, int darkening, uint32_t color) {
+    g_ecx = 0x6bf980;
+    MEM32(MISSION + 0x78) = skipped;
+    MEM32(g_ecx + 0x40a4) = 0x8000;
+    MEM8(g_ecx + 0x447c) = darkening;
+    MEM32(g_ecx + 0x4478) = color;
+    __wrap_recomp_game_005FB060();
+    assert(MEM32(g_ecx + 0x4478) == color);
+    return drawnFade;
+}
+
+static void checkpoint_fade(void) {
+    // 11-05. The hidden draws finish before the car disappears. Tommy
+    // is on foot one tick before the script switches to the opening view.
+    mode = TOUCH_CAR;
+    assert(draw_fade(10, 1, 0) == 0xff000000);
+    assert(draw_fade(0, 1, 0x3a000000) == 0xff000000);
+    mode = TOUCH_FOOT;
+    assert(draw_fade(0, 1, 0xd6000000) == 0xff000000);
+    assert(draw_fade(0, 0, 0xef000000) == 0xef000000);
+    // Later fades, a genuine driving start and an on-foot start.
+    mode = TOUCH_CAR;
+    assert(draw_fade(0, 1, 0x20000000) == 0x20000000);
+    assert(draw_fade(10, 0, 0xe0000000) == 0xe0000000);
+    mode = TOUCH_FOOT;
+    assert(draw_fade(10, 1, 0x10000000) == 0x10000000);
+    MEM32(g_ecx + 0x40a4) = 0;
+}
 
 // Run the real queue. Simulate an EGL transfer failure first, then a
 // successful transfer of the same pbuffer and context to a different thread.
@@ -464,6 +497,7 @@ int main(void) {
     state = XR_SESSION_STATE_FOCUSED;
     anchor = identity;
     controls_restore(&display,1,-1);
+    checkpoint_fade();
     camera_switch();
     stick_turns();
     hand_tracking();

@@ -1157,10 +1157,22 @@ uint32_t quest_hud_flags(void) { return hudFlags; }
 int quest_dashboard(void) { return dash.ready && fam_touch_mode()==TOUCH_CAR; }
 void __wrap_recomp_game_005FB060(void) {
     const uint32_t hud = 0x6bf980, flags = hud + 0x40a4, sight = 0x20, bars = 0x4000;
-    if (g_ecx != hud || (!stereo && display.crosshair)) {
+    if (g_ecx != hud) {
         __real_recomp_game_005FB060();
         return;
     }
+    // Game 1.2 hides the first ten draws (0x5a36fc, 0x5bea3b). In 11-03
+    // and 11-05 Tommy is still in a temporary car when those draws end.
+    // Keep the opening fade opaque until the script starts the fade-in.
+    // G_Interface sets the direction at 0x5fa398 and draws at 0x601202.
+    static int hideSpawnCar;
+    const uint32_t mission = MEM32(0x63788c), fade = hud + 0x4478;
+    const uint32_t color = MEM32(fade);
+    if (!mission || !(MEM32(flags) & 0x8000) || !MEM8(hud + 0x447c) || (color & 0xffffff))
+        hideSpawnCar = 0;
+    else if (MEM32(mission + 0x78) == 10)
+        hideSpawnCar = fam_touch_mode() == TOUCH_CAR;
+
     int vrSight = stereo && quest_first_person();
     uint32_t hidden = MEM32(flags) & ((stereo ? bars : 0) | (vrSight || !display.crosshair ? sight : 0));
     if (display.crosshair && vrSight && (hidden & sight) &&
@@ -1172,7 +1184,9 @@ void __wrap_recomp_game_005FB060(void) {
     }
     MEM32(flags) &= ~hidden;
     hudFlags = stereo ? MEM32(flags) : 0;
+    if (hideSpawnCar) MEM32(fade) = 0xff000000;
     __real_recomp_game_005FB060();
+    if (hideSpawnCar) MEM32(fade) = color;
     hudFlags = 0;
     MEM32(flags) |= hidden;
 }

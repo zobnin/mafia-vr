@@ -345,6 +345,13 @@ for simulation. The player tick and the visible equipped model use the
 right controller's OpenXR aim pose sampled at the headset's display time.
 During play OpenXR paces frames in place of the game's 16 ms minimum.
 
+The GLES thread runs the driver on the same EGL context and pbuffer used
+to create the OpenXR session. At Present it finishes queued draws, submits
+the image and acquires the next one. The game thread then samples input
+and poses. If EGL cannot transfer the context, the game tries to restore
+it on the game thread. Check `[glthread]` in `familia.log` for the active
+mode. Setting `FAMILIA_GLTHREAD=0` before startup disables the worker.
+
 For stereo world draws the game uploads the world-view transform and
 OpenXR supplies each eye's projection. Switching back to the virtual screen
 restores the game's projection. Face groups that share frequently rewritten
@@ -377,7 +384,8 @@ clang -std=gnu11 -O1 -g -fno-strict-aliasing -ffunction-sections -fdata-sections
     -Iquest/checks/host -Iquest/native -Iruntime -I"$jdk/include" -I"$jdk/include/linux" \
     -Ithird_party/pcrecomp/recomp32 -Ithird_party/pcrecomp/win32hle \
     -Ibuild/quest/deps/loader/prefab/modules/headers/include $(pkg-config --cflags sdl2) \
-    quest/checks/openxr.c -lm -lSDL2 -lGLESv2 -o build/quest/check-openxr
+    -D_GNU_SOURCE quest/checks/openxr.c runtime/gl_thread.c runtime/gl_load.c \
+    -pthread -lm -lSDL2 -lGLESv2 -o build/quest/check-openxr
 build/quest/check-openxr
 ```
 

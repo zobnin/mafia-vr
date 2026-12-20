@@ -1,6 +1,8 @@
 /* Exercise the actual Quest input and player tick on Linux. Only the VR
  * wrapper changes the guest's heading. No game files or headset needed. */
 #include <assert.h>
+#include <pthread.h>
+#include "d3d8_internal.h"
 const char *SDL_AndroidGetExternalStoragePath(void);
 void *SDL_AndroidGetJNIEnv(void);
 void *SDL_AndroidGetActivity(void);
@@ -18,6 +20,57 @@ uint32_t hle_call_guest(uint32_t addr, int n, const uint32_t *args) { return 0; 
 enum TouchMode fam_touch_mode(void) { return TOUCH_FOOT; }
 int fam_cutscene_playing(void) { return 0; }
 
+// Run the real queue. Simulate an EGL transfer failure first, then a
+// successful transfer of the same pbuffer and context to a different thread.
+fam_device g_dev;
+void (GL_APIENTRY *fam_glDrawRangeElementsBaseVertex)(GLenum, GLuint, GLuint, GLsizei, GLenum, const void *, GLint);
+unsigned fam_bound_array_buffer(void) { return 0; }
+unsigned fam_bound_element_buffer(void) { return 0; }
+int fam_config_int(const char *key, int def) { return def; }
+void *SDL_GL_GetProcAddress(const char *name) { return (void *)abort; }
+static pthread_t gameThread;
+static int rejectBind, detached;
+static _Thread_local int onGL;
+EGLDisplay eglGetCurrentDisplay(void) { return (EGLDisplay)1; }
+EGLContext eglGetCurrentContext(void) { return (EGLContext)2; }
+EGLSurface eglGetCurrentSurface(EGLint which) { return (EGLSurface)3; }
+EGLint eglGetError(void) { return EGL_BAD_ACCESS; }
+EGLBoolean eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLContext ctx) {
+    assert(d == eglGetCurrentDisplay() && draw == read);
+    int game = pthread_equal(gameThread, pthread_self());
+    if (ctx == EGL_NO_CONTEXT) {
+        assert(game && !detached && draw == EGL_NO_SURFACE);
+        detached = 1;
+        return EGL_TRUE;
+    }
+    assert(detached && draw == eglGetCurrentSurface(EGL_DRAW) && ctx == eglGetCurrentContext());
+    if (!game && rejectBind) return EGL_FALSE;
+    assert(game == rejectBind);
+    detached = 0;
+    onGL = !game;
+    return EGL_TRUE;
+}
+
+static int sequence;
+static void queued_draw(const void *arg) {
+    assert(onGL && *(const int *)arg == sequence);
+    ++sequence;
+}
+static int check_draws(void *arg) {
+    assert(onGL == !rejectBind && !detached);
+    return sequence;
+}
+static void start_renderer(void) {
+    gameThread = pthread_self();
+    rejectBind = 1;
+    fam_glt_start();
+    assert(fam_glt_call(check_draws, NULL) == 0);
+    rejectBind = 0;
+    fam_glt_start();
+    for (int i=0; i<1024; ++i) fam_glt_post(queued_draw, &i, sizeof i);
+    assert(fam_glt_call(check_draws, NULL) == 1024);
+}
+
 static int r3;
 static XrVector2f rightStick;
 static Sint16 padRightX;
@@ -31,7 +84,7 @@ static XrSpaceLocationFlags headFlags;
 static XrEventDataReferenceSpaceChangePending change;
 static const XrSessionState *sessionEvents;
 Uint32 SDL_GetTicks(void) { return frame.predictedDisplayTime / 1000000; }
-void SDL_PumpEvents(void) { ++pumping; }
+void SDL_PumpEvents(void) { assert(!onGL); ++pumping; }
 void SDL_FlushEvents(Uint32 min, Uint32 max) {}
 SDL_bool SDL_HasEvent(Uint32 event) { return SDL_FALSE; }
 int SDL_JoystickSetVirtualButton(SDL_Joystick *j, int key, Uint8 value) { return 0; }
@@ -40,7 +93,7 @@ int SDL_JoystickSetVirtualAxis(SDL_Joystick *j, int axis, Sint16 value) {
     return 0;
 }
 XrResult xrSyncActions(XrSession s, const XrActionsSyncInfo *info) {
-    assert(frame.shouldRender);
+    assert(!onGL && frame.shouldRender);
     return syncResult;
 }
 XrResult xrGetActionStateBoolean(XrSession s, const XrActionStateGetInfo *info, XrActionStateBoolean *v) {
@@ -93,7 +146,7 @@ XrResult xrEndSession(XrSession s) {
 }
 static XrTime nextTime;
 XrResult xrWaitFrame(XrSession s, const XrFrameWaitInfo *info, XrFrameState *f) {
-    assert(!insideFrame && running);
+    assert(onGL && !insideFrame && running);
     f->predictedDisplayTime = nextTime;
     f->predictedDisplayPeriod = 14000000;
     nextTime += f->predictedDisplayPeriod;
@@ -107,7 +160,7 @@ XrResult xrBeginFrame(XrSession s, const XrFrameBeginInfo *info) {
     return XR_SUCCESS;
 }
 XrResult xrEndFrame(XrSession s, const XrFrameEndInfo *end) {
-    assert(insideFrame && !imageHeld && end->displayTime == frame.predictedDisplayTime);
+    assert(onGL && insideFrame && !imageHeld && end->displayTime == frame.predictedDisplayTime);
     insideFrame = 0;
     if (!frame.shouldRender) {
         assert(!end->layerCount && !end->layers);
@@ -129,25 +182,25 @@ XrResult xrDestroySwapchain(XrSwapchain c) { abort(); }
 XrResult xrEnumerateSwapchainImages(XrSwapchain c, uint32_t n, uint32_t *out,
                                    XrSwapchainImageBaseHeader *images) { abort(); }
 XrResult xrAcquireSwapchainImage(XrSwapchain c, const XrSwapchainImageAcquireInfo *info, uint32_t *i) {
-    assert(frame.shouldRender && insideFrame && !imageHeld);
+    assert(onGL && frame.shouldRender && insideFrame && !imageHeld);
     imageHeld = 1;
     *i = 0;
     return XR_SUCCESS;
 }
 XrResult xrWaitSwapchainImage(XrSwapchain c, const XrSwapchainImageWaitInfo *info) { return XR_SUCCESS; }
 XrResult xrReleaseSwapchainImage(XrSwapchain c, const XrSwapchainImageReleaseInfo *info) {
-    assert(imageHeld);
+    assert(onGL && imageHeld);
     imageHeld = 0;
     return XR_SUCCESS;
 }
-void glFlush(void) { assert(imageHeld); }
-void glBindFramebuffer(GLenum t, GLuint f) { assert(imageHeld); }
+void glFlush(void) { assert(onGL && imageHeld); }
+void glBindFramebuffer(GLenum t, GLuint f) { assert(onGL && imageHeld); }
 GLenum glCheckFramebufferStatus(GLenum t) { return GL_FRAMEBUFFER_COMPLETE; }
 static void mock_attach(GLenum t, GLenum a, GLuint b, GLint c, GLint d, GLsizei e) {}
 
 static void visible_frame(void) {
-    assert(begin() && imageHeld);
-    assert(finish(1) && !insideFrame); // Submit a panel without game overlays.
+    // As in Present, submit the previous image before obtaining the next one.
+    assert(begin(1) && imageHeld && insideFrame);
 }
 
 static void hidden_frames(void) {
@@ -158,7 +211,7 @@ static void hidden_frames(void) {
     static const XrSessionState quit[] = {XR_SESSION_STATE_STOPPING, XR_SESSION_STATE_EXITING, 0};
     afterHidden = quit;
     hiddenFrames = 1;
-    assert(!begin());
+    assert(!begin(1));
     assert(emptyFrames == 4 && !running && !insideFrame);
 }
 
@@ -420,6 +473,7 @@ int main(void) {
     attach = mock_attach;
     running = 1;
     nextTime = frame.predictedDisplayTime + frame.predictedDisplayPeriod;
+    start_renderer();
     recenter();
     hidden_frames();
     puts("Quest OpenXR checks passed");

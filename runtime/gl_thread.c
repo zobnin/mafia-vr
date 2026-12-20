@@ -13,7 +13,8 @@
  *   for the GL thread (rare outside loading).
  * - A draw that reads client memory (vertex or index pointers instead of
  *   buffer offsets) also waits, so guest memory cannot change before replay.
- * - Present: the game thread may run one frame ahead of the GL thread.
+ * - Present: SDL can run a frame ahead. On Quest the game waits for
+ *   the next OpenXR image before sampling the new frame's input and poses.
  * - The streaming ring (d3d8_stream.c): its fences are created and waited on
  *   here; the game thread only waits for "segment free" counters.
  */
@@ -24,6 +25,10 @@
 #include <string.h>
 #include <sched.h>
 #include <SDL2/SDL.h>
+#ifdef FAMILIA_QUEST
+#include <EGL/egl.h>
+#endif
+#include "gl_thread.h"
 #include "gl_funcs.h"
 #include "d3d8_internal.h"
 
@@ -35,7 +40,7 @@ static void fam_glt_note_pointer(int op, const void *p);
 static size_t fam_glt_pixels_size(GLsizei w, GLsizei h, GLenum fmt, GLenum type);
 #include "gl_thread_gen.h"
 
-enum { OP_WRAP = 1000, OP_SYNC, OP_SWAP, OP_FRAME_END, OP_RANGEBV };
+enum { OP_WRAP = 1000, OP_SYNC, OP_SWAP, OP_FRAME_END, OP_RANGEBV, OP_CALL, OP_POST };
 
 #define QSIZE (32u << 20)
 static uint8_t *g_q;
@@ -99,6 +104,33 @@ static void drain(void) {
 }
 
 typedef struct { int op; void *args; } sync_cmd;
+typedef struct { int (*run)(void *); void *arg; int *result; } call_cmd;
+typedef struct { void (*run)(const void *); } post_cmd;
+
+int fam_glt_call(int (*run)(void *), void *arg) {
+    if (!fam_glt_on) return run(arg);
+    int result;
+    call_cmd *c = (call_cmd *)fam_glt_begin(OP_CALL, sizeof *c);
+    *c = (call_cmd){run, arg, &result};
+    fam_glt_end();
+    // xrWaitFrame can block for a whole refresh interval. Sleep until the
+    // worker signals OP_CALL completion instead of polling throughout it.
+    pthread_mutex_lock(&g_mx);
+    pthread_cond_signal(&g_cv_work);
+    while (atomic_load_explicit(&g_rd, memory_order_acquire) < g_pend)
+        pthread_cond_wait(&g_cv_done, &g_mx);
+    pthread_mutex_unlock(&g_mx);
+    return result;
+}
+
+void fam_glt_post(void (*run)(const void *), const void *data, size_t size) {
+    if (!fam_glt_on) { run(data); return; }
+    post_cmd *c = (post_cmd *)fam_glt_begin(OP_POST, sizeof *c + size);
+    c->run = run;
+    memcpy(c + 1, data, size);
+    fam_glt_end();
+}
+
 /* which synchronous calls happened (the stutter report reads and clears this) */
 uint32_t fam_glt_sync_count[OP_COUNT_GL + 3];
 static const char *const g_op_names[] = {
@@ -143,12 +175,14 @@ static void GL_APIENTRY w_glDeleteBuffers(GLsizei n, const GLuint *b) {
     for (GLsizei i = 0; i < n; i++) { if (b[i] == g_rec_array) g_rec_array = 0; if (b[i] == g_rec_element) g_rec_element = 0; }
     rec_glDeleteBuffers(n, b);
 }
+#ifndef FAMILIA_QUEST
 /* Texture and buffer names without a round trip: GLES creates the object when
  * an unused name is first bound, so names are handed out here from a range far
  * above the driver's own (which glGen* fills from 1 upward). */
 static GLuint g_next_tex = 1u << 20, g_next_buf = 1u << 20;
 static void GL_APIENTRY w_glGenTextures(GLsizei n, GLuint *out) { for (GLsizei i = 0; i < n; i++) out[i] = g_next_tex++; }
 static void GL_APIENTRY w_glGenBuffers(GLsizei n, GLuint *out) { for (GLsizei i = 0; i < n; i++) out[i] = g_next_buf++; }
+#endif
 static int client_vertices(void) { return (g_client_attr & g_enabled_attr) != 0; }
 static void GL_APIENTRY w_glDrawArrays(GLenum m, GLint f, GLsizei c) {
     rec_glDrawArrays(m, f, c);
@@ -189,9 +223,27 @@ static void *g_fence[3];
 static _Atomic uint64_t g_seg_ready[3];
 
 /* ------------------------------------------------------------ GL thread */
+#ifdef FAMILIA_QUEST
+// OpenXR uses SDL's context on a persistent pbuffer, not the Android window.
+static EGLDisplay display;
+static EGLContext context;
+static EGLSurface surface;
+static int startup;
+#endif
 static void *gl_thread(void *arg) {
     (void)arg;
+#ifdef FAMILIA_QUEST
+    pthread_setname_np(pthread_self(), "Familia GLES");
+    int ok = eglMakeCurrent(display, surface, surface, context);
+    if (!ok) fprintf(stderr, "[glthread] EGL bind failed: %x\n", eglGetError());
+    pthread_mutex_lock(&g_mx);
+    startup = ok ? 1 : -1;
+    pthread_cond_signal(&g_cv_done);
+    pthread_mutex_unlock(&g_mx);
+    if (!ok) return NULL;
+#else
     if (SDL_GL_MakeCurrent(g_dev.window, g_dev.gl) != 0) { fprintf(stderr, "[glthread] MakeCurrent: %s\n", SDL_GetError()); abort(); }
+#endif
     for (;;) {
         size_t rd = atomic_load_explicit(&g_rd, memory_order_relaxed);
         int idle = 0;
@@ -210,8 +262,11 @@ static void *gl_thread(void *arg) {
         }
         hdr *h = (hdr *)(g_q + rd % QSIZE);
         uint8_t *p = (uint8_t *)(h + 1);
-        switch (h->op) {
+        uint32_t op = h->op;
+        switch (op) {
         case OP_WRAP: break;
+        case OP_CALL: { call_cmd *c = (call_cmd *)p; *c->result = c->run(c->arg); break; }
+        case OP_POST: { post_cmd *c = (post_cmd *)p; c->run(c + 1); break; }
         case OP_SYNC: { sync_cmd *c = (sync_cmd *)p; fam_glt_replay_gl(c->op, (uint8_t *)c->args); break; }
         case OP_SWAP:
             SDL_GL_SwapWindow(g_dev.window);
@@ -234,7 +289,7 @@ static void *gl_thread(void *arg) {
         default: fam_glt_replay_gl((int)h->op, p); break;
         }
         atomic_store_explicit(&g_rd, rd + h->size, memory_order_release);
-        if (h->op == OP_SYNC || h->op == OP_SWAP) { pthread_mutex_lock(&g_mx); pthread_cond_broadcast(&g_cv_done); pthread_mutex_unlock(&g_mx); }
+        if (op == OP_SYNC || op == OP_SWAP || op == OP_CALL) { pthread_mutex_lock(&g_mx); pthread_cond_broadcast(&g_cv_done); pthread_mutex_unlock(&g_mx); }
     }
     return NULL;
 }
@@ -246,7 +301,7 @@ void fam_glt_start(void) {
     p_wait = (PFN_wait)SDL_GL_GetProcAddress("glClientWaitSync");
     p_delsync = (PFN_delsync)SDL_GL_GetProcAddress("glDeleteSync");
     g_q = aligned_alloc(64, QSIZE);
-    if (!g_q || !p_fence || !p_wait || !p_delsync) { fprintf(stderr, "[glthread] unavailable\n"); return; }
+    if (!g_q || !p_fence || !p_wait || !p_delsync) { free(g_q); fprintf(stderr, "[glthread] unavailable\n"); return; }
     for (int i = 0; i < 3; i++) atomic_store(&g_seg_ready[i], (uint64_t)i);
     /* the bindings already in effect (made before recording starts: the
      * streaming ring's buffer): without them every draw from the ring would
@@ -254,16 +309,48 @@ void fam_glt_start(void) {
     { extern unsigned fam_bound_array_buffer(void), fam_bound_element_buffer(void);
       g_rec_array = fam_bound_array_buffer() == ~0u ? 0 : fam_bound_array_buffer();
       g_rec_element = fam_bound_element_buffer() == ~0u ? 0 : fam_bound_element_buffer(); }
+#ifdef FAMILIA_QUEST
+    display = eglGetCurrentDisplay();
+    context = eglGetCurrentContext();
+    surface = eglGetCurrentSurface(EGL_DRAW);
+    if (!eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT)) {
+        fprintf(stderr, "[glthread] EGL detach failed: %x\n", eglGetError());
+        free(g_q);
+        return;
+    }
+    // Only replace entry points once the worker owns the context. If that
+    // fails, restore the original single-threaded renderer.
+    startup = 0;
+    if (pthread_create(&g_thr, NULL, gl_thread, NULL) == 0) {
+        pthread_mutex_lock(&g_mx);
+        while (!startup) pthread_cond_wait(&g_cv_done, &g_mx);
+        pthread_mutex_unlock(&g_mx);
+        if (startup < 0) pthread_join(g_thr, NULL);
+    }
+    if (startup <= 0) {
+        free(g_q);
+        fprintf(stderr, "[glthread] falling back to game thread\n");
+        if (!eglMakeCurrent(display, surface, surface, context)) {
+            fprintf(stderr, "[glthread] cannot restore EGL context: %x\n", eglGetError());
+            abort();
+        }
+        return;
+    }
+#endif
     fam_glt_install();
     fam_glBindBuffer = w_glBindBuffer; fam_glVertexAttribPointer = w_glVertexAttribPointer;
     fam_glEnableVertexAttribArray = w_glEnableVertexAttribArray; fam_glDisableVertexAttribArray = w_glDisableVertexAttribArray;
     fam_glDeleteBuffers = w_glDeleteBuffers; fam_glDrawArrays = w_glDrawArrays; fam_glDrawElements = w_glDrawElements;
+#ifndef FAMILIA_QUEST
     if (fam_config_int("glthread_names", 1)) { fam_glGenTextures = w_glGenTextures; fam_glGenBuffers = w_glGenBuffers; }
+#endif
     real_rangebv = fam_glDrawRangeElementsBaseVertex;
     if (real_rangebv) fam_glDrawRangeElementsBaseVertex = w_rangebv;
-    SDL_GL_MakeCurrent(g_dev.window, NULL);
     fam_glt_on = 1;
+#ifndef FAMILIA_QUEST
+    SDL_GL_MakeCurrent(g_dev.window, NULL);
     pthread_create(&g_thr, NULL, gl_thread, NULL);
+#endif
     fprintf(stderr, "[glthread] GL runs on its own thread (queue %u MiB)\n", QSIZE >> 20);
 }
 

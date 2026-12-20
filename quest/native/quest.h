@@ -10,6 +10,7 @@ void quest_movie_target(void);
 int quest_stereo(void);
 const float *quest_sprite_camera(void);
 unsigned quest_program(const char *vs, const char *fs, const char *name);
+int quest_view_matrices(float m[2][16], const float *projection, int inset);
 int quest_view_uniforms(int matrix, int mode, const float *projection, int inset);
 uint32_t quest_hud_flags(void);
 int quest_dashboard(void);

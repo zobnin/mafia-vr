@@ -1,5 +1,5 @@
-/* SDL owns activity startup, input delivery, sound and the GLES context.
- * Present advances OpenXR on that same thread, once per simulation frame. */
+/* SDL starts the activity and creates the context. After startup the GLES
+ * thread owns the pbuffer and swapchain. SDL events and input stay on the game thread. */
 #define XR_USE_PLATFORM_ANDROID
 #define XR_USE_GRAPHICS_API_OPENGL_ES
 #include <jni.h>
@@ -15,6 +15,9 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/system_properties.h>
+#define FAM_GL_NO_REDIRECT
+#include "gl_funcs.h"
+#include "gl_thread.h"
 #include "display.h"
 #include "input.h"
 #include "quest.h"
@@ -91,7 +94,6 @@ int quest_boot(int argc, char **argv) {
     setvbuf(stderr, NULL, _IONBF, 0);
     snprintf(path, sizeof path, "%s/data", storage);
     setenv("FAMILIA_GAME_DIR", path, 1);
-    setenv("FAMILIA_GLTHREAD", "0", 1);
     setenv("FAMILIA_STREAM", "1", 1);
     setenv("FAMILIA_STATS", "1", 1);
     setenv("FAMILIA_TEX_EVICT", "0", 1);
@@ -505,9 +507,14 @@ static int bind_target(GLuint image) {
     return 0;
 }
 
-void quest_movie_target(void) {
+static int movie_target(void *unused) {
     glBindFramebuffer(GL_FRAMEBUFFER, single);
     glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, color, 0, 0);
+    return 1;
+}
+
+void quest_movie_target(void) {
+    fam_glt_call(movie_target, NULL);
 }
 
 // Replace a complete stereo target between xrEndFrame and xrWaitFrame.
@@ -704,22 +711,37 @@ static void update_anchor(XrPosef pose) {
 
 static int finish(int movie);
 
-static int begin(void) {
+// One synchronous handoff per visible frame. All queued draws precede the
+// overlay and release. The game cannot overwrite the poses while we submit.
+static int advance_frame(void *arg) {
+    if (acquired && !finish(*(int *)arg)) return 0;
+    if (!events()) return 0;
+    if (!running) return 1;
+    if (display.changed || (activeRate<0 && display.rate_count)) apply_display();
+    XrFrameWaitInfo wait = {XR_TYPE_FRAME_WAIT_INFO};
+    XrFrameBeginInfo start = {XR_TYPE_FRAME_BEGIN_INFO};
+    frame = (XrFrameState){XR_TYPE_FRAME_STATE};
+    XR(xrWaitFrame(session, &wait, &frame));
+    XR(xrBeginFrame(session, &start));
+    if (!frame.shouldRender) {
+        // No image acquired. Submit zero layers and let SDL pump events.
+        if (!finish(0)) return 0;
+        suspend_input();
+        return 1;
+    }
+    XrSwapchainImageAcquireInfo acquire = {XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    uint32_t i;
+    XR(xrAcquireSwapchainImage(chain, &acquire, &i));
+    XrSwapchainImageWaitInfo imageWait = {XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, .timeout=XR_INFINITE_DURATION};
+    XR(xrWaitSwapchainImage(chain, &imageWait));
+    acquired = 1;
+    return bind_target(images[i].image);
+}
+
+static int begin(int movie) {
     for (;;) {
-        if (!events()) return 0;
-        if (running) {
-            if (display.changed || (activeRate<0 && display.rate_count)) apply_display();
-            XrFrameWaitInfo wait = {XR_TYPE_FRAME_WAIT_INFO};
-            XrFrameBeginInfo start = {XR_TYPE_FRAME_BEGIN_INFO};
-            frame = (XrFrameState){XR_TYPE_FRAME_STATE};
-            XR(xrWaitFrame(session, &wait, &frame));
-            XR(xrBeginFrame(session, &start));
-            if (frame.shouldRender) break;
-            // Stay inside Present while hidden. No image was acquired, so
-            // finish submits zero layers without running the game or GL.
-            if (!finish(0)) return 0;
-            suspend_input();
-        }
+        if (!fam_glt_call(advance_frame, &movie)) return 0;
+        if (acquired) break;
         SDL_PumpEvents();
         SDL_FlushEvents(SDL_APP_WILLENTERBACKGROUND, SDL_APP_DIDENTERFOREGROUND);
         if (SDL_HasEvent(SDL_QUIT)) return 0;
@@ -761,13 +783,7 @@ static int begin(void) {
     if (mode == TOUCH_CAR || mode == TOUCH_GUNNER) bodyYaw = 0;
     if (!quest_first_person()) pendingTurn = 0;
     if (previous != stereo) fprintf(stderr, "[xr] %s\n", stereo ? "stereo" : "panel");
-    XrSwapchainImageAcquireInfo acquire = {XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-    uint32_t i;
-    XR(xrAcquireSwapchainImage(chain, &acquire, &i));
-    XrSwapchainImageWaitInfo imageWait = {XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, .timeout=XR_INFINITE_DURATION};
-    XR(xrWaitSwapchainImage(chain, &imageWait));
-    acquired = 1;
-    return bind_target(images[i].image);
+    return 1;
 }
 
 // Debug smoke runs can request a single readback without recording the
@@ -833,11 +849,16 @@ static int finish(int movie) {
     return 1;
 }
 
+static int shutdown_xr(void *unused) {
+    if (session) xrDestroySession(session);
+    if (instance) xrDestroyInstance(instance);
+    return 1;
+}
+
 void quest_present(int movie) {
-    if ((running && !finish(movie)) || !begin()) {
+    if (!begin(movie)) {
         fprintf(stderr, "[xr] leaving game\n");
-        if (session) xrDestroySession(session);
-        if (instance) xrDestroyInstance(instance);
+        fam_glt_call(shutdown_xr, NULL);
         exit(0);
     }
 }
@@ -925,7 +946,7 @@ int quest_flare_uniforms(int matrix, const void *vertices, const float projectio
     memcpy(source,hle_ptr(flareFrame+0x40),sizeof source);
     if (!flare_projection(m,tracked,views,trackingCamera,source,projection,
                           .5f*(v[0].x+v[3].x),.5f*(v[0].y+v[3].y),width,height)) return 0;
-    glUniformMatrix4fv(matrix,2,GL_FALSE,&m[0][0]);
+    fam_glUniformMatrix4fv(matrix,2,GL_FALSE,&m[0][0]);
     return 1;
 }
 
@@ -1842,12 +1863,12 @@ int quest_fade_uniforms(int matrix, const void *vertices, unsigned width, unsign
         m[i][12] = -1.f/width;
         m[i][13] = 1.f/height;
     }
-    glUniformMatrix4fv(matrix, 2, GL_FALSE, &m[0][0]);
+    fam_glUniformMatrix4fv(matrix, 2, GL_FALSE, &m[0][0]);
     return 1;
 }
 
-int quest_view_uniforms(int matrix, int mode, const float *projection, int inset) {
-    float m[2][16] = {{0}};
+int quest_view_matrices(float m[2][16], const float *projection, int inset) {
+    memset(m, 0, 32 * sizeof(float));
     int world = stereo && projection && projection[11] > .5f;
     if (world) {
         // The LS3D camera already includes the head pose. Apply only the
@@ -1863,7 +1884,13 @@ int quest_view_uniforms(int matrix, int mode, const float *projection, int inset
     } else {
         for (int i = 0; i < 2; ++i) m[i][0] = m[i][5] = m[i][10] = m[i][15] = 1;
     }
-    glUniformMatrix4fv(matrix, 2, GL_FALSE, &m[0][0]);
-    glUniform1i(mode, world);
+    return world;
+}
+
+int quest_view_uniforms(int matrix, int mode, const float *projection, int inset) {
+    float m[2][16];
+    int world = quest_view_matrices(m, projection, inset);
+    fam_glUniformMatrix4fv(matrix, 2, GL_FALSE, &m[0][0]);
+    fam_glUniform1i(mode, world);
     return world;
 }

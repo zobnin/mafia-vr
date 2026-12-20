@@ -139,6 +139,12 @@ static inline float touch_range(float x, float dz) {
     return fminf(1.f, fmaxf(0.f, (x-dz)/(1.f-dz)));
 }
 
+// Degrees for this XR frame. Keep vertical weapon flicks out of the turn.
+static inline float touch_smooth_turn(float x, float y, float dt) {
+    if (fabsf(x) <= fabsf(y)) return 0;
+    return copysignf(touch_range(fabsf(x), .35f), x) * 120.f * dt;
+}
+
 /* One update per XR frame. Same settling time at different refresh rates.
  * Return the pedals faster than they rise, especially when changing feet. */
 static inline float touch_smooth(float value, float target, float dt, float tau) {

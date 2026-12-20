@@ -181,7 +181,7 @@ static inline void turn_player(float direction[3], float delta) {
 }
 
 // The origin of tracking must not orbit the neck as the head turns.
-// Undo only the physical yaw on the eye offset. Snap turns still move
+// Undo only the physical yaw on the eye offset. Stick turns still move
 // the entire tracking space, including the hand.
 static inline void walking_origin(float base[16], const float actor[16],
                                   const float forward[3], float yaw) {

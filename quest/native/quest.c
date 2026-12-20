@@ -54,7 +54,7 @@ static char testVehicle[32];
 static float bodyYaw;
 static TouchState touch;
 static int waitForStick;
-static int pendingTurn;
+static float pendingTurn; // Stick yaw in degrees, consumed once by the player tick.
 static int thirdPerson;
 QuestAxes quest_axes(void) {
     return (QuestAxes){touch.steer, touch.gas, touch.brake, touch.walk_x, touch.walk_y};
@@ -301,7 +301,8 @@ static void suspend_input(void) {
     touch = (TouchState){0};
     skip = (FadeSkip){0};
     swing = (Swing){0};
-    handTracked = frameFade = pendingTurn = 0;
+    handTracked = frameFade = 0;
+    pendingTurn = 0;
 }
 
 static void sample_input(int *b, float *axis) {
@@ -367,6 +368,7 @@ static void sample_input(int *b, float *axis) {
         fprintf(stderr, "[skip] %s mode %d fade %d\n", skip.pending ? "queued" : "cleared", touch.mode, frameFade);
     frameFade = 0;
     int character = quest_character_view() && !flat && frame.shouldRender;
+    float rightY = axis[SDL_CONTROLLER_AXIS_RIGHTY]; // Before weapon selection consumes Y.
     touch_modifier(&touch, b, axis, now, character);
     enum TouchClick click = touch_clicks(&touch, b, now, character);
     if (click == CLICK_SCREEN) { flat = !flat; anchored = 0; }
@@ -381,9 +383,15 @@ static void sample_input(int *b, float *axis) {
     last = frame.predictedDisplayTime;
     int walking = character && touch.mode == TOUCH_FOOT && !flat && !thirdPerson;
     swing_control(walking, &axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT], dt);
-    int turn = touch_snap(&touch, axis, walking);
-    if (!walking || turn) pendingTurn = turn;
-    touch_analog(&touch, axis, fmaxf(.001f, fminf(dt, .05f)));
+    dt = fmaxf(.001f, fminf(dt, .05f));
+    if (walking && !display.snap_degrees) {
+        pendingTurn = touch_smooth_turn(axis[SDL_CONTROLLER_AXIS_RIGHTX], rightY, dt);
+        axis[SDL_CONTROLLER_AXIS_RIGHTX] = 0;
+    } else {
+        int turn = touch_snap(&touch, axis, walking);
+        if (!walking || turn) pendingTurn = turn * display.snap_degrees;
+    }
+    touch_analog(&touch, axis, dt);
 }
 
 static void input(void) {
@@ -1652,10 +1660,11 @@ void __wrap_recomp_game_005937B0(void) {
     float direction[3];
     memcpy(direction, hle_ptr(player + 0x30), sizeof direction);
     if (!gunner && (yaw != bodyYaw || pendingTurn)) {
-        turn_player(direction, yaw - bodyYaw + pendingTurn*.7853981634f);
+        turn_player(direction, yaw - bodyYaw + pendingTurn*.017453293f);
         memcpy(hle_ptr(player + 0x30), direction, sizeof direction);
-        if (test && pendingTurn) fprintf(stderr,"[snap] %d degrees heading %.3f %.3f\n",
-                                         pendingTurn*45, direction[0], direction[2]);
+        if (test && pendingTurn) fprintf(stderr,"[%s] %.2f degrees heading %.3f %.3f\n",
+                                         display.snap_degrees ? "snap" : "smooth",
+                                         pendingTurn, direction[0], direction[2]);
         pendingTurn = 0;
     }
     bodyYaw = yaw;

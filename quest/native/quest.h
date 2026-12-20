@@ -24,6 +24,7 @@ typedef struct {
     float rect[4];
     unsigned font;
     const char *text;
+    float panel_left, panel_right;
 } MenuFocus;
 int fam_menu_focus(MenuFocus *focus);
 enum TouchMode { TOUCH_MENU, TOUCH_FOOT, TOUCH_CAR, TOUCH_CUTSCENE, TOUCH_GUNNER };

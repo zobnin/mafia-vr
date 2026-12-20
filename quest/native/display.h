@@ -9,7 +9,7 @@ typedef struct {
     EyeSize sizes[MAX_SIZES];
     float rates[MAX_RATES];
     int count, rate_count, selected, rate, default_rate;
-    int crosshair, changed;
+    int crosshair, snap_degrees, changed;
 } QuestDisplay;
 
 extern QuestDisplay display;
@@ -32,10 +32,15 @@ static inline void menu_outline(float box[4], const MenuFocus *focus) {
         height *= .62f;
         padding = 3.2f/600.f;
     }
-    // Clip-space centre and half extents, with equal padding above and below.
-    box[0] = 2*rect[0] + rect[2] - 1;
+    // Full-width buttons reach the paper's ragged edges. Limit the padded
+    // outline to the inside of the panel without changing the hit box.
+    const float inset = 8.f/800.f;
+    float left = fmaxf(rect[0] - .0035f, focus->panel_left + inset);
+    float right = fminf(rect[0] + rect[2] + .0035f, focus->panel_right - inset);
+    // Clip-space centre and half extents.
+    box[0] = left + right - 1;
     box[1] = 1 - 2*(rect[1] + centre*rect[3]);
-    box[2] = rect[2] + .007f;
+    box[2] = fmaxf(0, right - left);
     box[3] = height + 2*padding;
 }
 
@@ -66,11 +71,34 @@ static inline int rate_index(const QuestDisplay *d, float hz) {
     return -1;
 }
 
+// Store the angle itself in the profile. Zero selects continuous turning.
+static const int turn_angles[] = {15, 30, 45, 60, 90, 0};
+enum { TURN_COUNT = sizeof turn_angles / sizeof turn_angles[0] };
+
+static inline int turn_index(int degrees) {
+    for (int i=0; i<TURN_COUNT; ++i)
+        if (turn_angles[i]==degrees) return i;
+    return -1;
+}
+
+static inline int next_turn(int degrees) {
+    return turn_angles[(turn_index(degrees)+1)%TURN_COUNT];
+}
+
+static inline void controls_restore(QuestDisplay *d, int sight, int degrees) {
+    d->crosshair = sight!=0;
+    d->snap_degrees = turn_index(degrees)<0 ? 45 : degrees;
+}
+
 static inline void display_restore(QuestDisplay *d, int w, int h, float hz) {
-    d->crosshair = 1;
     d->selected = 0;
     for (int i=0; i<d->count; ++i)
         if (d->sizes[i].width == w && d->sizes[i].height == h) d->selected = i;
     int index = rate_index(d,hz);
     d->rate = index < 0 ? d->default_rate : index;
+}
+
+static inline void display_reset(QuestDisplay *d) {
+    display_restore(d,0,0,0);
+    controls_restore(d,1,-1);
 }

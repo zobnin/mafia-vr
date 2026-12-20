@@ -20,6 +20,7 @@ int fam_cutscene_playing(void) { return 0; }
 
 static int r3;
 static XrVector2f rightStick;
+static Sint16 padRightX;
 static int stickActive = 1;
 static XrResult syncResult = XR_SUCCESS;
 static int hiddenFrames, emptyFrames, pumping, insideFrame, imageHeld;
@@ -34,7 +35,10 @@ void SDL_PumpEvents(void) { ++pumping; }
 void SDL_FlushEvents(Uint32 min, Uint32 max) {}
 SDL_bool SDL_HasEvent(Uint32 event) { return SDL_FALSE; }
 int SDL_JoystickSetVirtualButton(SDL_Joystick *j, int key, Uint8 value) { return 0; }
-int SDL_JoystickSetVirtualAxis(SDL_Joystick *j, int axis, Sint16 value) { return 0; }
+int SDL_JoystickSetVirtualAxis(SDL_Joystick *j, int axis, Sint16 value) {
+    if (axis == SDL_CONTROLLER_AXIS_RIGHTX) padRightX = value;
+    return 0;
+}
 XrResult xrSyncActions(XrSession s, const XrActionsSyncInfo *info) {
     assert(frame.shouldRender);
     return syncResult;
@@ -231,6 +235,82 @@ static void camera_switch(void) {
     assert(fabsf(heading()) < .001f);
 }
 
+static void stick_turns(void) {
+    // A flick gets exactly one step, even when held across frames.
+    for (int i = 0; i < TURN_COUNT; ++i) {
+        int degrees = turn_angles[i];
+        if (!degrees) continue;
+        display.snap_degrees = degrees;
+        rightStick.x = 1;
+        step(0);
+        step(0);
+        assert(!padRightX && fabsf(heading() - degrees) < .001f);
+        rightStick.x = 0;
+        step(0);
+        rightStick.x = -1;
+        step(0);
+        rightStick.x = 0;
+        step(0);
+        assert(fabsf(heading()) < .001f);
+    }
+
+    display.snap_degrees = 0;
+    XrDuration period = frame.predictedDisplayPeriod;
+    const int rates[] = {72, 90, 120};
+    for (int i = 0; i < 3; ++i) {
+        frame.predictedDisplayPeriod = 1000000000 / rates[i];
+        rightStick.x = 1;
+        for (int j = 0; j < rates[i]; ++j) step(0);
+        assert(!padRightX && fabsf(heading() - 120) < .001f);
+        g_ecx = PLAYER;
+        __wrap_recomp_game_005937B0(); // Extra tick without a new XR sample.
+        assert(fabsf(heading() - 120) < .001f);
+        rightStick.x = -.675f; // Half speed outside the dead zone.
+        for (int j = 0; j < 2*rates[i]; ++j) step(0);
+        assert(fabsf(heading()) < .001f);
+    }
+    frame.predictedDisplayPeriod = period;
+    // No turn from drift or a diagonal weapon flick, including its lead-in.
+    rightStick = (XrVector2f){.25f, 0};
+    step(0);
+    rightStick = (XrVector2f){.5f, .6f};
+    step(0);
+    rightStick = (XrVector2f){.5f, .8f};
+    step(0);
+    rightStick = (XrVector2f){1, 0};
+    step(0);
+    assert(!padRightX && fabsf(heading()) < .001f);
+    // A held stick must not restart smooth turning after an overlay.
+    rightStick.x = 0;
+    step(0);
+    rightStick.x = 1;
+    step(0);
+    float before = heading();
+    assert(before > 0);
+    state = XR_SESSION_STATE_VISIBLE;
+    step(0);
+    state = XR_SESSION_STATE_FOCUSED;
+    step(0);
+    assert(fabsf(heading() - before) < .001f);
+    rightStick.x = 0;
+    step(0);
+    rightStick.x = -1;
+    step(0);
+    assert(fabsf(heading()) < .001f);
+    rightStick.x = 0;
+    step(1);
+    step(0);
+    // Third person still sends the original horizontal axis to the game.
+    rightStick.x = 1;
+    step(0);
+    assert(thirdPerson && padRightX == 32767 && fabsf(heading()) < .001f);
+    rightStick.x = 0;
+    step(1);
+    step(0);
+    assert(!thirdPerson);
+    controls_restore(&display,1,-1);
+}
+
 static void check_fire(XrSpaceLocationFlags flags, int allowed) {
     aimFlags = flags;
     step(0);
@@ -330,7 +410,9 @@ int main(void) {
     frame.predictedDisplayPeriod = 14000000;
     state = XR_SESSION_STATE_FOCUSED;
     anchor = identity;
+    controls_restore(&display,1,-1);
     camera_switch();
+    stick_turns();
     hand_tracking();
     focus_loss();
     XrSwapchainImageOpenGLESKHR image = {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR, .image=5};

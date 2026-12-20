@@ -126,7 +126,7 @@ with the following defaults.
 | Touch input | On foot | In a car |
 |---|---|---|
 | Left stick | Move relative to your view, tilt for speed | Steer progressively |
-| Right stick left / right | Snap turn 45° in first person, smooth turn in third person | No camera movement |
+| Right stick left / right | Snap or smooth turn in first person (default 45°), smooth turn in third person | No camera movement |
 | Right stick up / down | Next / previous weapon | Unassigned |
 | Right Touch pose | Aim, swing a melee weapon or punch with brass knuckles in first person | Unused |
 | Right / left trigger | Fire / unused in first person | Accelerate / brake or reverse |
@@ -306,20 +306,37 @@ object detail. Mipmapped world textures use trilinear filtering and up to
 8× anisotropy. The base colour uses a half-level bias towards sharper
 textures except on alpha-tested surfaces.
 
-In **Options → Audio & Video**, select a value with the left stick and
-press A to cycle through the choices. All three settings apply in the running
-game, including from the pause menu. They are stored in
-`userdata/quest-display.cfg`. The menu's Defaults button resets all three.
+### VR settings
 
-* **VR Resolution** sets the size per eye. It starts at the physical panel
+Open **Options → VR** from the main menu or the pause menu. Select a value
+with the left stick and press A to cycle through the choices. Changes apply
+immediately. **Reset to Defaults** restores all four VR settings and leaves
+the regular controls, audio and graphics preferences unchanged.
+
+**Video**
+
+* **Resolution** sets the size per eye. It starts at the physical panel
   resolution of 1832 × 1920 on Quest 2 and 2064 × 2208 on Quest 3. Lower
   choices include the OpenXR recommendation when smaller, 1440 × 1440 and
   1280 × 1280. The game keeps the current size if allocation fails.
 * **Refresh Rate** starts at the system rate and lists the frequencies
   reported by OpenXR. The headset may display repeated frames when the
   game cannot reach the selected rate. The FPS counter shows game frames.
+
+**Controls**
+
+* **1st Person Turn** applies only on foot in first-person VR. Choose a
+  snap angle of 15°, 30°, 45° (default), 60° or 90°. Return the right stick
+  to centre between turns. Choose **Smooth** for continuous turning.
+  Push the stick further left or right to turn faster, up to 120° per second.
 * **Crosshair** starts on. Turning it off hides both the depth-aware VR
   crosshair and the original HUD sight. Controller aiming stays active.
+
+The game saves these settings in `userdata/quest-display.cfg`. It reads
+older numeric profiles and writes named settings such as `turn=smooth`,
+`turn=snap 30` and `crosshair=off` the next time you change a setting.
+
+### Rendering
 
 Menus and videos use a 4:3 panel. In stereo mode the renderer targets a
 texture array with two layers. It adjusts the LS3D camera for
@@ -409,8 +426,9 @@ corresponding trigger presses and releases. With brass knuckles equipped,
 only `punch` should produce a `[touch] punch` line and a trigger press. The `[fps]` lines
 show the equipped item class and the game's action. `lost`
 simulates controller loss. `track` restores live head and hand tracking.
-The `[axes]`, `[snap]` and `[ray]` entries record game input values, turn
-steps and the actual in-game shot vectors. For single projectiles,
+The `[axes]` entries record game input values. The `[snap]` and `[smooth]`
+entries show the angle applied and the resulting heading. The `[ray]`
+entries record the actual in-game shot vectors. For single projectiles,
 `[ray] queued` gives the segment length from the muzzle before moving
 objects are tested. `[sight]` reports the target depth from the controller,
 the muzzle offset and the weapon range. For a shot with a visible

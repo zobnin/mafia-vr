@@ -255,6 +255,10 @@ int fam_menu_focus(MenuFocus *focus) {
     float *rect = focus->rect;
     memcpy(rect, hle_ptr(item+0x14), 4*sizeof(float));
     for (int i=0; i<4; ++i) rect[i] /= i%2 ? g_dev.bb_h : g_dev.bb_w;
+    // The root window uses the same absolute coordinates as its controls.
+    uint32_t window = MEM32(menu+8);
+    focus->panel_left = window ? MEMF(window+0x14)/g_dev.bb_w : 0;
+    focus->panel_right = window ? focus->panel_left + MEMF(window+0x1c)/g_dev.bb_w : 1;
     return rect[0]>=0 && rect[1]>=0 && rect[2]>0 && rect[3]>0 &&
            rect[0]+rect[2]<=1.001f && rect[1]+rect[3]<=1.001f;
 }

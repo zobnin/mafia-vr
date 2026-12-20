@@ -92,6 +92,7 @@ void display_save(void) {
 
 // Game 1.2 menu records and widget IDs from optionsb.mnu and optionsa.mnu.
 enum { CONTROLS=100, AUDIO_VIDEO=101, VR=102, OPTIONS_BACK=400,
+       GAMMA_LABEL=75, GAMMA_SLIDER=80,
        RESET=90, BACK=91, RESOLUTION=113, REFRESH, TURN, CROSSHAIR,
        TAB=101, GUIDE=LAYOUT_COUNT, BINDING=300, GUIDE_TEXT=320,
        BUTTON_TAG=0x62757474, TEXT_TAG=0x73747874 };
@@ -209,6 +210,25 @@ void __wrap_recomp_game_005EAD50(void) {
     MEMF(back+0x28)+=pitch;
     MEMF(window+0x20)+=pitch;
     MEMF(window+0x28)-=pitch*.5f;
+}
+
+// The Quest renderer ignores SetGammaRamp. Keep both widgets for the
+// game's reset handler, but skip them when drawing and navigating.
+static void hide_gamma(uint32_t menu) {
+    uint32_t window=MEM32(menu+8), label=item_by_id(menu,GAMMA_LABEL), slider=item_by_id(menu,GAMMA_SLIDER);
+    if (!window || !label || !slider) return;
+    MEM32(label+8)&=~0x30u;
+    MEM32(slider+8)&=~0x30u;
+
+    // Close the gap below Particles and keep the shorter panel centred.
+    float gap=30*MEMF(0x6bd88c);
+    for (uint32_t it=MEM32(menu+0x14); it<MEM32(menu+0x18); it+=4) {
+        uint32_t item=MEM32(it);
+        if (item && item!=window && MEMF(item+0x28)>MEMF(slider+0x28))
+            MEMF(item+0x28)-=gap;
+    }
+    MEMF(window+0x20)-=gap;
+    MEMF(window+0x28)+=gap*.5f;
 }
 
 static void refresh_values(uint32_t menu) {
@@ -424,6 +444,7 @@ void __wrap_recomp_game_005E0AD0(void) {
     if (!reset || !back) return;
     centre_button(reset,25,156);
     centre_button(back,386,54);
+    if (id==AUDIO_VIDEO) hide_gamma(child);
     if (id==VR && labels) vr_settings(child,reset,back);
     if (id==CONTROLS && labels) touch_settings(child);
 }

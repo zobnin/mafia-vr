@@ -20,6 +20,9 @@ int fam_cutscene_playing(void) { return 0; }
 
 static int r3;
 static XrSpaceLocationFlags aimFlags;
+static XrPosef headPose;
+static XrSpaceLocationFlags headFlags;
+static XrEventDataReferenceSpaceChangePending change;
 Uint32 SDL_GetTicks(void) { return frame.predictedDisplayTime / 1000000; }
 int SDL_JoystickSetVirtualButton(SDL_Joystick *j, int key, Uint8 value) { return 0; }
 int SDL_JoystickSetVirtualAxis(SDL_Joystick *j, int axis, Sint16 value) { return 0; }
@@ -40,9 +43,91 @@ XrResult xrGetActionStatePose(XrSession s, const XrActionStateGetInfo *info, XrA
     return XR_SUCCESS;
 }
 XrResult xrLocateSpace(XrSpace space, XrSpace base, XrTime time, XrSpaceLocation *loc) {
-    loc->pose = identity;
-    loc->locationFlags = aimFlags;
+    loc->pose = space == head ? headPose : identity;
+    loc->locationFlags = space == head ? headFlags : aimFlags;
     return XR_SUCCESS;
+}
+
+QuestDisplay display;
+void display_save(void) {}
+void display_labels(void) {}
+void fam_update_output_rect(void) {}
+int fam_in_game(void) { return 1; }
+XrResult xrPollEvent(XrInstance h, XrEventDataBuffer *e) {
+    if (!change.type) return XR_EVENT_UNAVAILABLE;
+    memcpy(e, &change, sizeof change);
+    change.type = 0;
+    return XR_SUCCESS;
+}
+XrResult xrBeginSession(XrSession s, const XrSessionBeginInfo *info) { return XR_SUCCESS; }
+XrResult xrEndSession(XrSession s) { return XR_SUCCESS; }
+static XrTime nextTime;
+XrResult xrWaitFrame(XrSession s, const XrFrameWaitInfo *info, XrFrameState *f) {
+    f->predictedDisplayTime = nextTime;
+    f->predictedDisplayPeriod = 14000000;
+    nextTime += f->predictedDisplayPeriod;
+    f->shouldRender = 1;
+    return XR_SUCCESS;
+}
+XrResult xrBeginFrame(XrSession s, const XrFrameBeginInfo *info) { return XR_SUCCESS; }
+XrResult xrLocateViews(XrSession s, const XrViewLocateInfo *info, XrViewState *vs,
+                       uint32_t n, uint32_t *out, XrView *v) {
+    vs->viewStateFlags = XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
+    *out = 2;
+    return XR_SUCCESS;
+}
+XrResult xrCreateSwapchain(XrSession s, const XrSwapchainCreateInfo *info, XrSwapchain *c) { abort(); }
+XrResult xrDestroySwapchain(XrSwapchain c) { abort(); }
+XrResult xrEnumerateSwapchainImages(XrSwapchain c, uint32_t n, uint32_t *out,
+                                   XrSwapchainImageBaseHeader *images) { abort(); }
+XrResult xrAcquireSwapchainImage(XrSwapchain c, const XrSwapchainImageAcquireInfo *info, uint32_t *i) {
+    *i = 0;
+    return XR_SUCCESS;
+}
+XrResult xrWaitSwapchainImage(XrSwapchain c, const XrSwapchainImageWaitInfo *info) { return XR_SUCCESS; }
+void glBindFramebuffer(GLenum t, GLuint f) {}
+GLenum glCheckFramebufferStatus(GLenum t) { return GL_FRAMEBUFFER_COMPLETE; }
+static void mock_attach(GLenum t, GLenum a, GLuint b, GLint c, GLint d, GLsizei e) {}
+
+static void visible_frame(void) {
+    assert(begin() && acquired);
+    acquired = 0; // No rendering or presentation on the host.
+}
+
+static void recenter(void) {
+    const XrSpaceLocationFlags valid = XR_SPACE_LOCATION_POSITION_VALID_BIT |
+                                      XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+    headFlags = valid;
+    headPose = identity;
+    headPose.position.x = .42f;
+    anchored = 1;
+    change = (XrEventDataReferenceSpaceChangePending){XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING,
+        .session=session, .referenceSpaceType=XR_REFERENCE_SPACE_TYPE_LOCAL,
+        .changeTime=nextTime + frame.predictedDisplayPeriod};
+    visible_frame();
+    assert(anchored && anchor.position.x == 0 && tracked.position.x == .42f);
+    headPose.position.x = -.03f;
+    visible_frame();
+    assert(anchored && anchor.position.x == tracked.position.x);
+    headPose.position.x = .1f;
+    change.type = XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING;
+    change.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
+    visible_frame();
+    assert(anchor.position.x == -.03f);
+    change.type = XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING;
+    change.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+    change.session = XR_NULL_HANDLE;
+    visible_frame();
+    assert(anchor.position.x == -.03f);
+    // A late event with no usable pose must wait for the next good sample.
+    change.type = XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING;
+    change.session = session;
+    headFlags = 0;
+    visible_frame();
+    assert(!anchored);
+    headFlags = valid;
+    visible_frame();
+    assert(anchored && anchor.position.x == .1f);
 }
 
 static void step(int click) {
@@ -134,11 +219,19 @@ int main(void) {
     for (int i = 0; i < ActionCount; ++i)
         actions[i] = (XrAction)(uintptr_t)(i + 1);
     pad = (SDL_Joystick *)guest;
+    session = (XrSession)(uintptr_t)1;
+    head = (XrSpace)(uintptr_t)2;
     stereo = frame.shouldRender = 1;
     frame.predictedDisplayPeriod = 14000000;
     state = XR_SESSION_STATE_FOCUSED;
     anchor = identity;
     camera_switch();
     hand_tracking();
+    XrSwapchainImageOpenGLESKHR image = {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR, .image=5};
+    images = &image;
+    attach = mock_attach;
+    running = 1;
+    nextTime = frame.predictedDisplayTime + frame.predictedDisplayPeriod;
+    recenter();
     puts("Quest OpenXR checks passed");
 }

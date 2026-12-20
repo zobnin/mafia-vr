@@ -32,6 +32,7 @@ static XrSwapchainImageOpenGLESKHR *images;
 static XrFrameState frame;
 static XrView views[2];
 static XrPosef anchor;
+static XrTime recenterAt;
 static XrPosef tracked;
 static XrSpace rightAim;
 static XrPosef hand;
@@ -617,7 +618,12 @@ static int events(void) {
     XrEventDataBuffer e = {XR_TYPE_EVENT_DATA_BUFFER};
     while (xrPollEvent(instance, &e) == XR_SUCCESS) {
         if (e.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) return 0;
-        if (e.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) anchored = 0;
+        if (e.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {
+            const XrEventDataReferenceSpaceChangePending *change =
+                (const XrEventDataReferenceSpaceChangePending *)&e;
+            if (change->session == session && change->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL)
+                recenterAt = change->changeTime;
+        }
         if (e.type == XR_TYPE_EVENT_DATA_DISPLAY_REFRESH_RATE_CHANGED_FB) {
             XrEventDataDisplayRefreshRateChangedFB *hz=(XrEventDataDisplayRefreshRateChangedFB *)&e;
             fprintf(stderr,"[display] active %.2f Hz\n",hz->toDisplayRefreshRate);
@@ -683,6 +689,14 @@ static int begin(void) {
     frame = (XrFrameState){XR_TYPE_FRAME_STATE};
     XR(xrWaitFrame(session, &wait, &frame));
     XR(xrBeginFrame(session, &start));
+    // Locate calls before changeTime still use the old LOCAL coordinates.
+    // Recenter on the first valid head pose in the new space and never
+    // measure a swing across the discontinuity.
+    if (recenterAt && frame.predictedDisplayTime >= recenterAt) {
+        recenterAt = 0;
+        anchored = 0;
+        swing = (Swing){0};
+    }
     reticleVisible = 0;
     reticleDepth = 0;
     testShot = 0;

@@ -47,7 +47,7 @@ static XrPosef seriesOrigin;
 static XrPosef tracking_origin(void);
 static int inSeries;
 static float testRay[6], testCamera[16];
-static int testShot;
+static int testShot, testWound;
 static int running, acquired, stereo, anchored, test, flat;
 int quest_stereo(void) { return stereo; }
 static int levelTest;
@@ -63,11 +63,44 @@ QuestAxes quest_axes(void) {
     return (QuestAxes){touch.steer, touch.gas, touch.brake, touch.walk_x, touch.walk_y};
 }
 static DoorView door;
+static CrouchView crouch;
 static Dashboard dash;
 static FadeSkip skip;
 static int frameFade;
 static int reticleVisible;
 static float reticleGap, reticleDepth;
+// Snapshot the source at impact. A later head turn changes its bearing,
+// but walking away or a moving attacker must not drag the cue along.
+static struct {
+    uint32_t start;
+    float dx, dz, peak;
+} damage;
+static float damageScreen[3]; // right, forward, opacity for this frame
+
+static void damage_cue(float loss, float dx, float dz) {
+    damage.start = SDL_GetTicks();
+    damage.dx = dx;
+    damage.dz = dz;
+    damage.peak = .72f + fminf(.22f, loss * .008f);
+}
+
+static void damage_bearing(const float camera[16]) {
+    float t = (SDL_GetTicks() - damage.start) / 800.f;
+    if (t >= 1) {
+        damage.peak = damageScreen[2] = 0;
+        return;
+    }
+    damageScreen[2] = damage.peak * (1 - t*t*(3 - 2*t));
+    float x = camera[8], z = camera[10];
+    float length = hypotf(x,z) * hypotf(damage.dx,damage.dz);
+    if (!(length > .01f) || !isfinite(length)) {
+        damageScreen[0] = damageScreen[1] = 0;
+        return;
+    }
+    damageScreen[0] = (z*damage.dx - x*damage.dz) / length;
+    damageScreen[1] = (x*damage.dx + z*damage.dz) / length;
+}
+
 static void draw_overlays(void);
 static GLuint target, single, depth, color, scratch;
 static PFNGLFRAMEBUFFERTEXTUREMULTIVIEWOVRPROC attach;
@@ -171,12 +204,13 @@ static int setup_controls(void) {
 }
 
 // Exercise the same SDL joystick path when running unattended smoke tests.
+static char testKey[24];
 static void test_input(int *buttons, float *axis) {
     static unsigned tick, until;
     static XrTime seriesStart;
     static float seriesTravel, seriesDuration;
     static float analog[3];
-    static char key[24];
+    char *key = testKey;
     if ((tick++ % 6) == 0) {
         char path[1024];
         snprintf(path, sizeof path, "%s/control", storage);
@@ -192,6 +226,16 @@ static void test_input(int *buttons, float *axis) {
                 if (!strcmp(key, "tilt") && fscanf(f, "%d", &x) == 1) tiltTest = x % 180;
                 if (!strcmp(key, "roll") && fscanf(f, "%d", &x) == 1) rollTest = x % 360;
                 if (!strcmp(key, "turn") && fscanf(f, "%d", &x) == 1) turnTest = x % 360;
+                if (!strcmp(key, "wound") && quest_character_view()) testWound = 1;
+                if (!strcmp(key, "hurt") && quest_first_person()) {
+                    float dx = 0, dz = 0;
+                    if (fscanf(f, "%d", &x) == 1) {
+                        float a = x * .017453293f;
+                        dx = testCamera[8]*cosf(a) + testCamera[10]*sinf(a);
+                        dz = testCamera[10]*cosf(a) - testCamera[8]*sinf(a);
+                    }
+                    damage_cue(20,dx,dz);
+                }
                 if (!strcmp(key, "lean")) {
                     float offset[3];
                     if (fscanf(f,"%f%f%f",offset,offset+1,offset+2)==3)
@@ -202,6 +246,7 @@ static void test_input(int *buttons, float *axis) {
                 if (!strcmp(key, "axes") && fscanf(f, "%f%f%f", analog, analog+1, analog+2) == 3)
                     until = tick + 72;
                 if (!strcmp(key, "snap")) until = tick + 60;
+                if (!strcmp(key, "sidestep")) until = tick + 40;
                 if (!strcmp(key, "series")) {
                     seriesStart = frame.predictedDisplayTime;
                     // Keep the simulated displacement independent of head
@@ -255,6 +300,12 @@ static void test_input(int *buttons, float *axis) {
         } else axis[1] = analog[1];
     }
     if (!strcmp(key, "snap")) axis[2] = -1;
+    if (!strcmp(key, "sidestep")) {
+        // Two quick left taps, then A while still strafing.
+        unsigned t = 40 - (until-tick);
+        if (t < 6 || t >= 12) axis[0] = -1;
+        if (t >= 30) buttons[SDL_CONTROLLER_BUTTON_A] = 1;
+    }
     if (!strcmp(key, "walk")) axis[1] = -1;
     if (!strcmp(key, "duck")) buttons[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER] = 1;
     if (!strcmp(key, "drive")) axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT] = 1;
@@ -300,9 +351,13 @@ static void test_input(int *buttons, float *axis) {
 
 static void suspend_input(void) {
     waitForStick = 1;
+    // A simulated flick bypasses the hardware neutral check on resume.
+    testKey[0] = 0;
+    testWound = 0;
     touch = (TouchState){0};
     skip = (FadeSkip){0};
     swing = (Swing){0};
+    damage.peak = 0;
     handTracked = frameFade = 0;
     pendingTurn = 0;
 }
@@ -781,7 +836,12 @@ static int begin(int movie) {
     enum TouchMode mode = fam_touch_mode();
     if (!stereo || mode == TOUCH_CUTSCENE || mode == TOUCH_GUNNER) door = (DoorView){0};
     if (mode == TOUCH_CAR || mode == TOUCH_GUNNER) bodyYaw = 0;
-    if (!quest_first_person()) pendingTurn = 0;
+    damageScreen[2] = 0;
+    if (damage.peak && !quest_first_person()) damage.peak = 0;
+    if (mode != TOUCH_FOOT || !quest_first_person()) {
+        pendingTurn = 0;
+        crouch = (CrouchView){0};
+    }
     if (previous != stereo) fprintf(stderr, "[xr] %s\n", stereo ? "stereo" : "panel");
     return 1;
 }
@@ -1023,34 +1083,36 @@ static uint32_t player_pov(uint32_t camera, float base[16], float actor[16], int
     if (door.exterior || view == NATIVE_VIEW || view == THROUGH_DOOR) return 0;
 
     frame_matrix(model, actor);
-    // G_Player caches the animated "base" frame at 0x5940fd.
-    uint32_t pelvis = MEM32(player + 0xab4);
-    float hips = view == WALKING ? 1.07f : .90f;
-    if (pelvis) {
-        float bone[16], delta[3];
-        frame_matrix(pelvis, bone);
-        for (int i=0; i<3; ++i) delta[i] = bone[12+i] - actor[12+i];
-        float height = dot3(delta, actor+4);
-        if (height > .15f && height < 1.4f) hips = height;
-    }
     if (view == SEATED) {
         uint32_t chassis = MEM32(car + 0x68);
         if (!chassis) return 0;
+        // G_Player caches the animated "base" frame at 0x5940fd.
+        uint32_t pelvis = MEM32(player + 0xab4);
+        float hips = .90f;
+        if (pelvis) {
+            float bone[16], delta[3];
+            frame_matrix(pelvis, bone);
+            for (int i=0; i<3; ++i) delta[i] = bone[12+i] - actor[12+i];
+            float height = dot3(delta, actor+4);
+            if (height > .15f && height < 1.4f) hips = height;
+        }
         float vehicle[16];
         frame_matrix(chassis, vehicle);
         seated_view(base, vehicle, actor, hips, fam_car_glance());
     } else {
-        walking_view(base, actor, hips);
+        // 0x57f980 commits the stance after checking overhead clearance.
+        float height = walking_height(&crouch, model, MEM32(game + 0x2b0c), MEM8(player + 0x1e4));
         float direction[3];
         memcpy(direction, hle_ptr(player + 0x30), sizeof direction);
         base[9] = 0; // Head pitch is entirely physical, including during recoil.
         face_player(base, direction);
-        walking_origin(base, actor, base+8, bodyYaw);
+        walking_view(base, actor, height, bodyYaw);
     }
     if (test) {
         static unsigned count;
         static enum PlayerView previous;
-        if (previous != view || count++ % 120 == 0) {
+        if (previous != view || count++ % 120 == 0 ||
+            (view == WALKING && rendering && crouch.phase > 0 && crouch.phase < 1)) {
             fprintf(stderr, "[pov] %s height %.2f m, side %d\n",
                     view == SEATED ? "cabin" : "foot",
                     base[13]-actor[13], fam_car_glance());
@@ -1149,14 +1211,15 @@ int quest_block_fire(void) {
     return quest_first_person() && equipped(MEM32(player_game()+0xe4)) && !right_pose(&pose);
 }
 
-// Game 1.2 draws the two cinema bars at 0x5fb505 and the sight at 0x5fc213.
-// Suppress only those passes, preserving subtitles and the script's HUD state.
+// Game 1.2 draws the cinema bars at 0x5fb505, the player's blood
+// splatter at 0x5fb52c and the sight at 0x5fc213. Leave HUD timers alone.
 extern void __real_recomp_game_005FB060(void);
 static uint32_t hudFlags;
 uint32_t quest_hud_flags(void) { return hudFlags; }
 int quest_dashboard(void) { return dash.ready && fam_touch_mode()==TOUCH_CAR; }
 void __wrap_recomp_game_005FB060(void) {
     const uint32_t hud = 0x6bf980, flags = hud + 0x40a4, sight = 0x20, bars = 0x4000;
+    const uint32_t blood = 0x2000000;
     if (g_ecx != hud) {
         __real_recomp_game_005FB060();
         return;
@@ -1174,7 +1237,8 @@ void __wrap_recomp_game_005FB060(void) {
         hideSpawnCar = fam_touch_mode() == TOUCH_CAR;
 
     int vrSight = stereo && quest_first_person();
-    uint32_t hidden = MEM32(flags) & ((stereo ? bars : 0) | (vrSight || !display.crosshair ? sight : 0));
+    uint32_t hidden = MEM32(flags) & ((stereo ? bars : 0) | (vrSight ? blood : 0) |
+                                     (vrSight || !display.crosshair ? sight : 0));
     if (display.crosshair && vrSight && (hidden & sight) &&
         !(MEM32(flags) & 0x801) && !(MEM32(player_game() + 0x64) & 8)) {
         float spread;
@@ -1344,27 +1408,39 @@ static void draw_reticle(void) {
     glDrawArrays(GL_POINTS, 0, 1);
 }
 
-// A multiview quad for menu focus, the frame counter and the full-eye
-// transition. Sizes in clip space are half extents about the centre.
+// A multiview quad for menu focus, the frame counter, transitions and damage.
+// Sizes in clip space are half extents about the centre.
 static void draw_panel(int kind, float rect[2][4], unsigned fps) {
     static GLuint program;
-    static GLint box, style, digits, opacity, onDash, placement;
+    static GLint box, style, digits, opacity, impact, projected, placement;
     static int initialized;
     if (!initialized) {
         initialized = 1;
         const char *vs =
             "#version 300 es\n#extension GL_OVR_multiview2 : require\n"
             "layout(num_views=2) in; uniform vec4 box[2]; out vec2 uv; flat out vec2 size;"
-            "uniform bool mounted;uniform mat4 placement[2];"
+            "uniform bool projected;uniform mat4 placement[2];uniform int style;"
             "void main(){vec4 b=box[gl_ViewID_OVR];"
             "vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.;"
-            "gl_Position=mounted?placement[gl_ViewID_OVR]*vec4(p,0.,1.):vec4(b.xy+b.zw*p,0.,1.);"
+            "vec4 local=style==3?vec4(4.*p,2.,1.):vec4(p,0.,1.);"
+            "gl_Position=projected?placement[gl_ViewID_OVR]*local:vec4(b.xy+b.zw*p,0.,1.);"
             "uv=vec2(p.x,-p.y)*.5+.5;size=b.zw;}";
         const char *fs =
             "#version 300 es\nprecision highp float;precision highp int;"
             "in vec2 uv;flat in vec2 size;uniform int style;uniform uint digits[7];"
-            "uniform float opacity;out vec4 color;"
+            "uniform float opacity;uniform vec3 impact;out vec4 color;"
             "void main(){"
+            " if(style==3){"
+            "   vec2 d=(uv-.5)*vec2(4.,-4.);"
+            "   float r=length(d);"
+            "   float facing=dot(d,impact.xy)/max(r,.001);"
+            "   bool ring=dot(impact.xy,impact.xy)<.5;"
+            "   float edge=smoothstep(.25,.60,r)*(1.-.5*smoothstep(.65,1.,r));"
+            "   float glow=edge*(ring?.32:.55*smoothstep(.25,.94,facing));"
+            "   float width=ring?.012:.028*smoothstep(.78,1.,facing);"
+            "   float arc=1.-smoothstep(.0,max(.002,width),abs(r-.36));"
+            "   arc*=ring?.72:smoothstep(.78,.90,facing);"
+            "   color=vec4(1.,.02+.12*arc,.01,impact.z*max(glow,arc));return;}"
             " if(style==2){color=vec4(0.,0.,0.,opacity);return;}"
             " if(style==0){"
             "   vec2 edge=min(uv,1.-uv)*size;"
@@ -1381,17 +1457,26 @@ static void draw_panel(int kind, float rect[2][4], unsigned fps) {
         style = glGetUniformLocation(program,"style");
         digits = glGetUniformLocation(program,"digits");
         opacity = glGetUniformLocation(program,"opacity");
-        onDash = glGetUniformLocation(program,"mounted");
+        impact = glGetUniformLocation(program,"impact");
+        projected = glGetUniformLocation(program,"projected");
         placement = glGetUniformLocation(program,"placement[0]");
     }
     if (!program) return;
     glUseProgram(program);
-    glUniform4fv(box,2,&rect[0][0]);
+    if (rect) glUniform4fv(box,2,&rect[0][0]);
     int mounted = kind==1 && quest_dashboard();
-    glUniform1i(onDash,mounted);
-    if (mounted) {
+    glUniform1i(projected,mounted || kind==3);
+    if (mounted || kind==3) {
         float clip[2][16];
-        dash_instrument(&dash,DASH_FPS,clip);
+        if (mounted) dash_instrument(&dash,DASH_FPS,clip);
+        else {
+            // One head-centred plane at 2 m, projected with each eye's
+            // actual FOV and offset. The bright arc sits 20 degrees off axis.
+            const float projection[16] = {[10]=.5f};
+            for (int i=0; i<2; ++i)
+                eye_projection(clip[i],tracked,&views[i],projection);
+            glUniform3fv(impact,1,damageScreen);
+        }
         glUniformMatrix4fv(placement,2,GL_FALSE,&clip[0][0]);
     }
     glUniform1i(style,kind);
@@ -1417,8 +1502,9 @@ static void draw_overlays(void) {
     unsigned fps = playing ? frame_rate(&rate,SDL_GetTicks()) : 0;
     if (!playing) rate = (FrameRate){0};
     int sight = reticleVisible && quest_first_person();
+    int hurt = damageScreen[2] > 0 && frameFade < 128 && !door.opacity && quest_first_person();
     if (frameFade || door.opacity > 0) fps = 0;
-    if (!sight && !menu && !fps && !door.opacity) return;
+    if (!sight && !menu && !fps && !door.opacity && !hurt) return;
 
     GLint old, viewport[4], src, dst, equation;
     GLboolean mask[4];
@@ -1440,6 +1526,7 @@ static void draw_overlays(void) {
     glEnable(GL_BLEND);
     glBlendEquation(GL_FUNC_ADD);
     glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+    if (hurt) draw_panel(3,NULL,0);
     if (sight) draw_reticle();
     if (menu) {
         float rect[2][4];
@@ -1540,16 +1627,22 @@ static HeldModel place_item(uint32_t player, const float pointer[16]) {
 // release event, inventory and the separate object in flight.
 static void animate_item(uint32_t player, uint32_t root, const float actor[16],
                          const float view[16], float pose[16]) {
-    static uint32_t lastRoot, lastKind, lastTick;
+    static uint32_t lastRoot, lastTick;
+    static uint16_t lastItem;
     static float weight, ready;
     uint32_t kind = MEM32(player+0x1e8), action = MEM32(player+0x40c);
+    // Different melee weapons can reuse both the model root and class.
+    uint16_t item = MEM16(player+0x4a0);
     int melee = swing_item(kind) || kind==ITEM_KNUCKLES;
-    if (!melee && kind!=ITEM_THROWABLE) return;
+    if (!melee && kind!=ITEM_THROWABLE) {
+        weight = ready = 0;
+        return;
+    }
     uint32_t now = MEM32(player_game()+0x2b0c);
     uint32_t elapsed = now-lastTick;
-    if (root!=lastRoot || kind!=lastKind || elapsed>120) weight = ready = 0;
+    if (root!=lastRoot || item!=lastItem || elapsed>120) weight = ready = 0;
     lastRoot=root;
-    lastKind=kind;
+    lastItem=item;
     lastTick=now;
     if (melee && swing.physical) {
         weight = ready = 0;
@@ -1670,6 +1763,79 @@ static void keep_weapon_ready(uint32_t player) {
     MEM32(player + 0xad4) = 3000;
 }
 
+// 0x57f550 schedules a handoff after the holster animation. Complete it
+// through the same callback as 0x56dae9 once the game has selected the
+// item and processed any drops. Leave firing and reload timers alone.
+static void finish_weapon_change(uint32_t player) {
+    if (!MEM8(player + 0x230) || MEM32(player + 0x1f0) != 0x6368e8) return;
+    uint32_t saved = g_ecx;
+    g_ecx = player;
+    hle_call_guest(0x57ec20, 0, NULL);
+    swing = (Swing){0};
+    if (equipped(player)) keep_weapon_ready(player);
+    g_ecx = saved;
+    if (test) fprintf(stderr, "[fps] switched weapon %u class %u ready %d\n",
+                      MEM16(player + 0x4a0), MEM32(player + 0x1e8), MEM8(player + 0x1e5));
+}
+
+// The impact spray (0x576ae1, 0x576ead) and later drops (0x5736df)
+// all keep the wounded human in ESI. Other actors share the emitter.
+extern void __real_recomp_game_00412140(void);
+void __wrap_recomp_game_00412140(void) {
+    uint32_t game = player_game();
+    if (game && g_ecx == game + 0x2d90 && g_esi == MEM32(game + 0xe4) &&
+        quest_first_person()) {
+        if (test) fprintf(stderr, "[hit] skipped player spray\n");
+        g_esp += 0x18; // ret 0x14
+        return;
+    }
+    __real_recomp_game_00412140();
+}
+
+// G_Player passes hits to G_Human at 0x59425a. After damage and impact
+// updates, 0x57729e skips the reaction only if the victim survived.
+// Borrow the mission flag for this call so a flinch can't lock controls.
+extern void __real_recomp_game_005762A0(void);
+void __wrap_recomp_game_005762A0(void) {
+    uint32_t player = g_ecx;
+    if (!quest_first_person() || player != MEM32(player_game() + 0xe4) ||
+        !MEM8(player + 0x5d)) {
+        __real_recomp_game_005762A0();
+        return;
+    }
+    float health = MEMF(player + 0x644), dx = 0, dz = 0;
+    uint32_t source = MEM32(g_esp + 0x18);
+    if (source && source != player) {
+        dx = MEMF(source + 0x24) - MEMF(player + 0x24);
+        dz = MEMF(source + 0x2c) - MEMF(player + 0x2c);
+    }
+    uint8_t skipReaction = MEM8(player + 0x720);
+    int flinch = !skipReaction && !MEM8(player + 0xada) && !MEM32(player + 0x9c);
+    if (flinch) MEM8(player + 0x720) = 1;
+    __real_recomp_game_005762A0();
+    if (flinch) MEM8(player + 0x720) = 0;
+    float loss = health - MEMF(player + 0x644);
+    if (!MEM8(player + 0x5d)) damage.peak = 0;
+    else if (loss > 0) damage_cue(loss,dx,dz);
+    if (test) fprintf(stderr,"[hit] health %.2f -> %.2f, source %x, bearing %.2f %.2f, peak %.2f\n",
+                      health,health-loss,source,dx,dz,damage.peak);
+}
+
+// A during a sideways walk/run selects a roll at 0x58626f. Leave the
+// other branches (including climbing) and other actors' actions intact.
+extern void __real_recomp_game_00586190(void);
+void __wrap_recomp_game_00586190(void) {
+    uint32_t player = g_ecx;
+    unsigned pose = MEM32(player + 0x70) & 0x1ff;
+    if (pose >= 0xb && pose <= 0xe && quest_first_person() &&
+        fam_touch_mode() == TOUCH_FOOT && player == MEM32(player_game() + 0xe4)) {
+        if (test) fprintf(stderr, "[fps] blocked roll from pose %#x\n", pose);
+        g_esp += 4; // ret
+        return;
+    }
+    __real_recomp_game_00586190();
+}
+
 // The player tick samples the scene camera for the aim ray. Supply the
 // controller pose here only. Rendering and locomotion use the headset.
 extern void __real_recomp_game_005937B0(void);
@@ -1683,6 +1849,17 @@ void __wrap_recomp_game_005937B0(void) {
         return;
     }
     int gunner = fam_touch_mode() == TOUCH_GUNNER;
+    if (test && testWound && !gunner) {
+        // Exercise the actual player hit callback, including health, blood
+        // and HUD updates, in the isolated debug profile.
+        testWound = 0;
+        uint32_t hit = MEM32(MEM32(player) + 0x7c);
+        uint32_t args[] = {0,player+0x30,player+0x24,player+0x30,0x41400000,0,0,0};
+        fprintf(stderr,"[hit] testing %x, health %.2f\n",hit,MEMF(player+0x644));
+        hle_call_guest(hit,8,args);
+        fprintf(stderr,"[hit] remaining %.2f, HUD %u, splats %u, action %u\n",
+                MEMF(player+0x644),MEM32(0x6bf980+0x4210),MEM32(0x6bf980+0x4454),MEM32(player+0x40c));
+    }
     if (thirdPerson) {
         if (gunner && equipped(player)) keep_weapon_ready(player);
         __real_recomp_game_005937B0();
@@ -1719,12 +1896,16 @@ void __wrap_recomp_game_005937B0(void) {
     uint8_t freeAngle = MEM8(player+0x1ed);
     if (pointing) MEM8(player+0x1ed) = 1; // allow aim outside the body's forward half at 0x5851cd
     memcpy(hle_ptr(cam + 0x10), aim, sizeof aim);
+    // Reset the double-tap detector before 0x58fc8b can overwrite the
+    // current pose and synthesize a jump press on a second strafe.
+    if (!gunner) MEM32(player + 0xae4) = 0;
     __real_recomp_game_005937B0();
     if (pointing) MEM8(player+0x1ed) = freeAngle;
     if (item.root && item.root == MEM32(player+0x564)) restore_item(item);
     analog_velocity(player);
     if (!memcmp(hle_ptr(cam + 0x10), aim, sizeof aim))
         memcpy(hle_ptr(cam + 0x10), original, sizeof original);
+    if (!gunner) finish_weapon_change(player);
     if (test) {
         static uint32_t last, frame, lastAction;
         uint32_t ammo = MEM32(player + 0x4a4);
@@ -1765,6 +1946,7 @@ void __wrap_recomp_ls3df_10062030(void) {
     if (model) {
         int firstPerson = quest_first_person();
         if (firstPerson) {
+            if (damage.peak) damage_bearing(adjusted);
             hidden = model;
             // Hand props such as the ones in Molotov Party have no end frame.
             uint32_t player = MEM32(player_game()+0xe4), root = MEM32(player+0x564);

@@ -145,7 +145,9 @@ Tap X on the left controller to show or hide the map on foot or in a car.
 Using X with the right stick leaves the map as it was.
 
 In either walking view, face a low obstacle and press A to climb onto it.
-The game uses its original movement and animation rules in both views.
+In first person, double-tapping left or right or pressing A while strafing
+keeps Tommy moving sideways without a roll. Third person retains the
+original rolls.
 
 To leave a car, come to a stop and release the accelerator. Press Y on the
 left controller to switch off the engine, then press Y again to get out.
@@ -246,8 +248,18 @@ person. Hold the click for at least 0.35 seconds to see objectives. The
 walking view starts in first person and is independent of the driving view.
 In both views, flick the right stick up or down once to cycle weapons.
 Return the stick to centre before the next selection. The left stick
-controls direction and speed. In first person the camera lowers when
-crouching and only the equipped weapon is visible. The renderer hides the
+controls direction and speed. In first person, switching or holstering a
+weapon takes effect in the same tick that the game accepts the change.
+Inventory limits and reload timing stay the same.
+In first person, a nonlethal hit still costs health, but Tommy can keep
+moving and firing through it. A red arc and a soft glow point toward
+the attacker relative to your head, with front at the top and rear at
+the bottom. They fade over 0.8 seconds. An unknown source produces a
+ring. First person hides Tommy's blood spray and screen splatter.
+Other characters and the third-person view retain their usual effects.
+Crouching lowers the viewpoint from 1.68 m to 1.03 m over 240 ms.
+The view stays at a fixed distance ahead of Tommy and ignores body sway
+while walking, crouching and handling weapons. The renderer hides the
 entire player model and draws the held item separately at the right
 controller pose, using the scene's depth and lighting. The external
 camera's character fade does not affect the held item in first person.
@@ -429,8 +441,18 @@ to reset. `tilt 85` looks down toward the player’s feet and `tilt 0` resets
 pitch. Use `roll 25` to check the crosshair against a horizontal edge with
 the headset tilted, then `roll 0` to reset. `walk`, `drive`, `glance`,
 `rear` (both grips) and `duck` hold inputs longer, and
-`tap` presses the right trigger for two frames. The `[touch]` lines in
-the log show active gamepad action indices in hex.
+`tap` presses the right trigger for two frames. On foot, `sidestep` taps
+left twice and presses A during the second strafe. Check for
+`[fps] blocked roll` in first person. Use `duck` to check the `[pov]`
+height during both transitions and `stickup` to check `[fps] switched weapon`.
+In first person, `hurt 90` previews a hit from the right without changing
+health. Use `hurt -90`, `hurt 0` and `hurt 180` for left, front and rear.
+Use `hurt` without an angle for damage from an unknown source.
+In the isolated debug profile on foot, `wound` calls the player's actual
+hit handler for 12 points of damage without an attacker. Check the
+`[hit]` health and HUD values, the ring in both eyes and suppression of
+Tommy's spray in first person. Press R3 and repeat to check third person.
+The `[touch]` lines in the log show active gamepad action indices in hex.
 Use `axes X GAS BRAKE` in a car or `axes X Y 0` on foot to hold normalized
 inputs for 72 frames. `snap` holds the right stick left for 60 frames,
 and `look` flicks it right. After `level`, `hand YAW PITCH` sets the

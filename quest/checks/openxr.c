@@ -1,5 +1,5 @@
-/* Exercise the actual Quest input and player tick on Linux. Only the VR
- * wrapper changes the guest's heading. No game files or headset needed. */
+/* Exercise the Quest input and player tick wrappers with a mock guest on
+ * Linux. No game files or headset needed. */
 #include <assert.h>
 #include <pthread.h>
 #include "d3d8_internal.h"
@@ -11,18 +11,53 @@ void *SDL_AndroidGetActivity(void);
 
 static uint8_t guest[0x700000];
 ptrdiff_t g_mem_base;
-uint32_t g_ecx, g_esp;
+uint32_t g_ecx, g_esi, g_esp;
 enum { MISSION = 0x1000, GAME = 0x2000, PLAYER = 0x6000, CAM = 0x8000, MODEL = 0xa000 };
 
-void __real_recomp_game_005937B0(void) {}
+static unsigned jumps, changes, doubleTap;
+static int switchItem;
+static uint8_t hitFlag;
+static float healthLoss;
+static unsigned sprays;
+void __real_recomp_game_00412140(void) { sprays++; g_esp += 0x18; }
+void __real_recomp_game_005762A0(void) {
+    hitFlag = MEM8(g_ecx + 0x720);
+    MEMF(g_ecx + 0x644) -= healthLoss;
+    MEM8(g_ecx + 0x1e5) = 0; // A hit lowers the weapon even without a flinch.
+    g_ecx = 0;
+    g_esp += 0x24;
+}
+void __real_recomp_game_00586190(void) { jumps++; g_esp += 4; }
+void __real_recomp_game_005937B0(void) {
+    doubleTap = MEM32(g_ecx + 0xae4);
+    if (switchItem) {
+        MEM8(g_ecx + 0x230) = 1;
+        MEM32(g_ecx + 0x1f0) = 0x6368e8;
+        g_ecx = 0; // The guest does not preserve thiscall's receiver.
+    }
+}
 void __real_recomp_game_004F0620(void) {}
-uint32_t hle_call_guest(uint32_t addr, int n, const uint32_t *args) { return 0; }
+uint32_t hle_call_guest(uint32_t addr, int n, const uint32_t *args) {
+    if (addr == 0x57ec20) {
+        assert(g_ecx == PLAYER && n == 0 && MEM8(PLAYER + 0x230));
+        changes++;
+        MEM8(PLAYER + 0x230) = MEM8(PLAYER + 0x1e5) = 0;
+        MEM32(PLAYER + 0x1e8) = switchItem;
+    } else if (addr == 0x57f830) {
+        assert(g_ecx == PLAYER && n == 1);
+        MEM8(PLAYER + 0x1e5) = args[0];
+    }
+    return 0;
+}
 static enum TouchMode mode = TOUCH_FOOT;
 enum TouchMode fam_touch_mode(void) { return mode; }
 int fam_cutscene_playing(void) { return 0; }
 
-static uint32_t drawnFade;
-void __real_recomp_game_005FB060(void) { drawnFade = MEM32(g_ecx + 0x4478); }
+static uint32_t drawnFade, drawnFlags;
+void __real_recomp_game_005FB060(void) {
+    drawnFade = MEM32(g_ecx + 0x4478);
+    drawnFlags = MEM32(g_ecx + 0x40a4);
+}
 
 static uint32_t draw_fade(unsigned skipped, int darkening, uint32_t color) {
     g_ecx = 0x6bf980;
@@ -296,6 +331,186 @@ static float heading(void) {
     return atan2f(MEMF(PLAYER + 0x30), MEMF(PLAYER + 0x38)) * 57.29578f;
 }
 
+static void hit(uint32_t actor, uint8_t expected) {
+    uint8_t original = MEM8(actor + 0x720);
+    g_ecx = actor;
+    g_esp = 0x4000;
+    __wrap_recomp_game_005762A0();
+    assert(g_esp == 0x4024 && hitFlag == expected);
+    assert(MEM8(actor + 0x720) == original);
+}
+
+static void blood_effects(void) {
+    const uint32_t hud = 0x6bf980, flags = hud + 0x40a4;
+    MEM32(flags) = 0x2000001;
+    for (thirdPerson = 0; thirdPerson < 2; ++thirdPerson) {
+        g_ecx = hud;
+        __wrap_recomp_game_005FB060();
+        assert(drawnFlags == (thirdPerson ? 0x2000001 : 1));
+        assert(MEM32(flags) == 0x2000001);
+        for (int npc = 0; npc < 2; ++npc) {
+            g_ecx = GAME + 0x2d90;
+            g_esi = npc ? 0xc000 : PLAYER;
+            g_esp = 0x4000;
+            sprays = 0;
+            __wrap_recomp_game_00412140();
+            assert(g_esp == 0x4018 && sprays == (npc || thirdPerson));
+        }
+    }
+    thirdPerson = 0;
+    MEM32(flags) = 0;
+}
+
+static void hit_reactions(void) {
+    tracked = identity;
+    MEM32(PLAYER + 0x40c) = 2;
+    MEM32(PLAYER + 0x1e8) = 1;
+    MEM8(PLAYER + 0x1e5) = 1;
+    MEMF(PLAYER + 0x644) = 100;
+    MEM32(0x4000 + 0x18) = 0xc000;
+    MEMF(0xc000 + 0x24) = 10;
+    hit(PLAYER, 1);
+    assert(!damage.peak); // No change in health.
+    healthLoss = 12;
+    hit(PLAYER, 1);
+    assert(MEMF(PLAYER + 0x644) == 88 && damage.peak > 0);
+    float camera[16] = {[10]=1};
+    damage_bearing(camera);
+    assert(damageScreen[0] == 1 && damageScreen[1] == 0);
+    // Turn to face the source, after the attacker has moved.
+    MEMF(0xc000 + 0x24) = -5;
+    camera[8] = 1;
+    camera[10] = 0;
+    damage.start -= 400;
+    damage_bearing(camera);
+    assert(damageScreen[0] == 0 && damageScreen[1] == 1);
+    assert(damageScreen[2] == damage.peak * .5f);
+    damage.start -= 400;
+    damage_bearing(camera);
+    assert(!damage.peak && !damageScreen[2]);
+    assert(!MEM8(PLAYER + 0x1e5));
+    step(0);
+    assert(MEM8(PLAYER + 0x1e5));
+    MEM32(PLAYER + 0x1e8) = 0;
+    healthLoss = 1;
+    MEM8(PLAYER + 0x720) = 7; // Preserve the script's setting.
+    MEM32(0x4000 + 0x18) = 0;
+    hit(PLAYER, 7);
+    damage_bearing(camera);
+    assert(damageScreen[2] > 0 && !damageScreen[0] && !damageScreen[1]);
+    damage.peak = damageScreen[2] = 0;
+    MEM8(PLAYER + 0x720) = 0;
+    MEM8(0xc000 + 0x5d) = 1;
+    hit(0xc000, 0);
+    MEM8(PLAYER + 0xada) = 1;
+    hit(PLAYER, 0);
+    MEM8(PLAYER + 0xada) = 0;
+    MEM32(PLAYER + 0x9c) = 1;
+    hit(PLAYER, 0);
+    MEM32(PLAYER + 0x9c) = 0;
+    assert(damage.peak > 0);
+    damage.peak = 0;
+    MEM8(PLAYER + 0x5d) = 0;
+    hit(PLAYER, 0);
+    MEM8(PLAYER + 0x5d) = 1;
+    thirdPerson = 1;
+    hit(PLAYER, 0);
+    thirdPerson = 0;
+    stereo = 0;
+    hit(PLAYER, 0);
+    stereo = 1;
+    mode = TOUCH_CUTSCENE;
+    hit(PLAYER, 0);
+    mode = TOUCH_CAR;
+    hit(PLAYER, 0);
+    assert(!damage.peak);
+    mode = TOUCH_GUNNER;
+    healthLoss = 0;
+    hit(PLAYER, 1);
+    mode = TOUCH_FOOT;
+}
+
+static void jump(uint32_t actor, uint32_t pose, int allowed) {
+    g_ecx = actor;
+    g_esp = 0x4000;
+    MEM32(actor + 0x70) = pose;
+    jumps = 0;
+    __wrap_recomp_game_00586190();
+    assert(jumps == allowed && g_esp == 0x4004);
+}
+
+static void foot_actions(void) {
+    tracked = identity;
+    for (unsigned pose = 0xb; pose <= 0xe; pose++) {
+        jump(PLAYER, pose, 0);
+        jump(PLAYER, pose | 0x4000, 0);
+    }
+    jump(PLAYER, 1, 1);
+    jump(PLAYER, 5, 1);
+    jump(PLAYER, 8, 1);
+    jump(0xc000, 0xb, 1); // NPC
+    MEM32(PLAYER + 0xae4) = 2;
+    MEM32(PLAYER + 0x40c) = 1;
+    switchItem = 1;
+    thirdPerson = 1;
+    jump(PLAYER, 0xb, 1);
+    step(0);
+    assert(doubleTap == 2 && !changes);
+    thirdPerson = 0;
+    stereo = 0;
+    jump(PLAYER, 0xd, 1);
+    step(0);
+    assert(doubleTap == 2 && !changes);
+    stereo = 1;
+    mode = TOUCH_CUTSCENE;
+    jump(PLAYER, 0xe, 1);
+    step(0);
+    assert(doubleTap == 2 && !changes);
+    mode = TOUCH_GUNNER;
+    jump(PLAYER, 0xb, 1);
+    mode = TOUCH_FOOT;
+    MEM8(PLAYER + 0x230) = 0;
+    step(0);
+    assert(!doubleTap && changes == 1 && !g_ecx);
+    assert(MEM8(PLAYER + 0x1e5) && !MEM8(PLAYER + 0x230));
+    switchItem = ITEM_BAT;
+    step(0);
+    assert(changes == 2 && !MEM8(PLAYER + 0x1e5));
+    // A second weapon in the same class reuses the root. Neither the
+    // fading arc nor a pending physical attack should follow it.
+    const float world[16] = {[0]=1, [5]=1, [10]=1, [15]=1};
+    const uint32_t root = 0xd000;
+    float pose[16];
+    MEM32(root + 0xac) = 0x21;
+    memcpy(hle_ptr(root + 0x10), world, sizeof world);
+    memcpy(pose, world, sizeof pose);
+    MEM16(PLAYER + 0x4a0) = 20;
+    MEM32(PLAYER + 0x234) = 1;
+    MEM32(GAME + 0x2b0c) = 80;
+    animate_item(PLAYER, root, world, world, pose);
+    assert(pose[14] > .5f);
+    swing = (Swing){.kind=ITEM_BAT, .pending=.15f};
+    g_ecx = PLAYER;
+    __wrap_recomp_game_005937B0();
+    assert(changes == 3 && !swing.pending);
+    MEM16(PLAYER + 0x4a0) = 21;
+    MEM32(PLAYER + 0x234) = UINT32_MAX;
+    MEM32(GAME + 0x2b0c) += 14;
+    memcpy(pose, world, sizeof pose);
+    animate_item(PLAYER, root, world, world, pose);
+    assert(!memcmp(pose, world, sizeof pose));
+    switchItem = 0;
+    step(0);
+    assert(changes == 3); // No replay on the next tick.
+    // A different action sequence must not be fast-forwarded.
+    MEM8(PLAYER + 0x230) = 1;
+    MEM32(PLAYER + 0x1f0) = 0x6368d8;
+    step(0);
+    assert(changes == 3);
+    MEM8(PLAYER + 0x230) = 0;
+    MEM32(PLAYER + 0x1e8) = MEM32(PLAYER + 0x70) = 0;
+}
+
 static void camera_switch(void) {
     tracked = yaw_origin(identity, -.78539816f);
     step(0);
@@ -465,8 +680,10 @@ static void focus_loss(void) {
     rightStick.x = 0;
     step(0);
     static const XrSessionState overlay[] = {XR_SESSION_STATE_VISIBLE, XR_SESSION_STATE_FOCUSED, 0};
+    strcpy(testKey, "stickdown");
     sessionEvents = overlay;
     assert(events());
+    assert(!testKey[0]);
     rightStick.x = 1;
     step(0);
     assert(fabsf(heading()) < .001f);
@@ -498,6 +715,9 @@ int main(void) {
     anchor = identity;
     controls_restore(&display,1,-1);
     checkpoint_fade();
+    blood_effects();
+    hit_reactions();
+    foot_actions();
     camera_switch();
     stick_turns();
     hand_tracking();

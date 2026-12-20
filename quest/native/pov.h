@@ -103,13 +103,24 @@ static inline void seated_view(float out[16], const float chassis[16], const flo
     }
 }
 
-// Dead bands at both ends keep the walking and crouching animation out
-// of the headset.
-static inline void walking_view(float out[16], const float actor[16], float hips) {
-    float crouch = fminf(1.f, fmaxf(0, (.96f-hips)/.46f));
-    float height = 1.68f - .65f*crouch;
-    for (int i=0; i<3; ++i) out[12+i] = actor[12+i] + (.12f+.16f*crouch)*actor[8+i];
-    out[13] += height;
+// Aim, muzzle effects and rendering can all sample the same game tick.
+// Advance once on the game clock, reversing in place on a short grip tap.
+typedef struct {
+    uint32_t model, last;
+    float phase;
+} CrouchView;
+
+static inline float walking_height(CrouchView *view, uint32_t model, uint32_t now, int crouched) {
+    uint32_t elapsed = now - view->last;
+    if (view->model != model) view->phase = crouched ? 1.f : 0.f;
+    else {
+        float step = elapsed / 240.f;
+        view->phase = crouched ? fminf(1.f, view->phase + step) : fmaxf(0.f, view->phase - step);
+    }
+    view->model = model;
+    view->last = now;
+    float t = view->phase;
+    return 1.68f - .65f*t*t*(3.f - 2.f*t);
 }
 
 // The stock gunner camera (0x5f1178) is already at eye height in the
@@ -180,16 +191,14 @@ static inline void turn_player(float direction[3], float delta) {
     direction[2] = z*c - x*s;
 }
 
-// The origin of tracking must not orbit the neck as the head turns.
-// Undo only the physical yaw on the eye offset. Stick turns still move
-// the entire tracking space, including the hand.
-static inline void walking_origin(float base[16], const float actor[16],
-                                  const float forward[3], float yaw) {
-    float d[3] = {forward[0], 0, forward[2]};
+// Keep a fixed horizontal offset at both heights. Undo only physical yaw
+// so head turns don't orbit the neck or move a stationary controller.
+static inline void walking_view(float base[16], const float actor[16], float height, float yaw) {
+    float d[3] = {base[8], 0, base[10]};
     turn_player(d,-yaw);
-    float reach = hypotf(base[12]-actor[12],base[14]-actor[14]);
-    base[12] = actor[12]+reach*d[0];
-    base[14] = actor[14]+reach*d[2];
+    base[12] = actor[12] + .12f*d[0];
+    base[13] = actor[13] + height;
+    base[14] = actor[14] + .12f*d[2];
 }
 
 // 0x57d360 and its strafe/backward counterparts set a world velocity

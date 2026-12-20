@@ -807,7 +807,41 @@ static void vehicle_view_tests(void) {
     assert(player_view(1,0,0,1,0,0x68) == WALKING);
 }
 
+static void crouch_tests(void) {
+    CrouchView view;
+    const float actor[16] = { [9]=.2f, [12]=4, [13]=5, [14]=6 };
+    float camera[16] = { [8]=1 };
+    for (int step=8; step<=20; step+=2) {
+        view = (CrouchView){0};
+        float last = walking_height(&view, 1, 0, 0);
+        equal(last, 1.68f);
+        for (int ms=step; ms<=260; ms+=step) {
+            float h = walking_height(&view, 1, ms, 1);
+            assert(h <= last && h >= 1.03f - .00001f);
+            equal(walking_height(&view, 1, ms, 0), h);
+            walking_view(camera, actor, h, 0);
+            equal(camera[12], 4.12f);
+            equal(camera[13], 5+h);
+            equal(camera[14], 6);
+            last = h;
+        }
+        equal(last, 1.03f);
+        for (int ms=260+step; ms<=520; ms+=step) {
+            float h = walking_height(&view, 1, ms, 0);
+            assert(h >= last && h <= 1.68f);
+            last = h;
+        }
+        equal(last, 1.68f);
+    }
+    // Reverse midway, then enter a different model already crouched.
+    equal(walking_height(&view, 1, 600, 0), 1.68f);
+    equal(walking_height(&view, 1, 720, 1), 1.355f);
+    equal(walking_height(&view, 1, 840, 0), 1.68f);
+    equal(walking_height(&view, 2, 850, 1), 1.03f);
+}
+
 int main(void) {
+    crouch_tests();
     gunner_tests();
     vehicle_view_tests();
     motion_tests();
@@ -888,11 +922,6 @@ int main(void) {
     equal(door.opacity,.5f);
     door_view(&door,NATIVE_VIEW,2000,camera);
     assert(!door.active && !door.opacity);
-    walking_view(camera, actor, 1.07f);
-    equal(camera[13],6.68f);
-    walking_view(camera, actor, .44f);
-    equal(camera[13],6.03f);
-    equal(camera[12],4.28f);
     float direction[] = {0,0,1};
     float yaw = head_yaw(center, moved, 0.f);
     turn_player(direction, yaw);
@@ -934,12 +963,12 @@ int main(void) {
     }
     XrPosef rightHand = {{.1f,0,0,sqrtf(.99f)}, {.22f,-.18f,-.32f}};
     float still[16], turned[16], forward[] = {1,0,0};
-    walking_view(camera,actor,1.0f);
     face_player(camera,forward);
+    walking_view(camera,actor,1.68f,0);
     tracked_camera(still,camera,center,rightHand);
     turn_player(forward,1.8f);
     face_player(camera,forward);
-    walking_origin(camera,actor,forward,1.8f);
+    walking_view(camera,actor,1.68f,1.8f);
     tracked_camera(turned,camera,yaw_origin(center,-1.8f),rightHand);
     for(int i=0;i<16;++i) equal(turned[i],still[i]);
 

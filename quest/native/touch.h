@@ -105,7 +105,7 @@ static inline void touch_modifier(TouchState *s, int *b, float *axis, Uint32 now
     float x = axis[SDL_CONTROLLER_AXIS_RIGHTX], y = axis[SDL_CONTROLLER_AXIS_RIGHTY];
     if (touch_centered(x, y)) s->stick_held = s->direction = 0;
     if (!modifier) s->direction = 0;
-    // In either walking view reserve Y for selection. The truck gunner
+    // In either walking view reserve Y for selection. A vehicle gunner
     // needs both axes for third-person aim with the mission weapon.
     if (vrCharacter && s->mode == TOUCH_FOOT) {
         axis[SDL_CONTROLLER_AXIS_RIGHTY] = 0;

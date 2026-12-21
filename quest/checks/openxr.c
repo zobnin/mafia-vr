@@ -14,7 +14,7 @@ ptrdiff_t g_mem_base;
 uint32_t g_eax, g_ecx, g_esi, g_esp;
 enum { MISSION = 0x1000, GAME = 0x2000, PLAYER = 0x6000, CAM = 0x8000, MODEL = 0xa000 };
 
-static unsigned jumps, changes, doubleTap;
+static unsigned jumps, changes, doubleTap, glassHits;
 static unsigned jumpPose, jumpSelector, starts;
 static unsigned motionMs, modelMs;
 static int switchItem;
@@ -96,6 +96,13 @@ uint32_t hle_call_guest(uint32_t addr, int n, const uint32_t *args) {
     } else if (addr == 0x57f830) {
         assert(g_ecx == PLAYER && n == 1);
         MEM8(PLAYER + 0x1e5) = args[0];
+    } else if (addr == 0x4d6670) {
+        assert(g_ecx == MEM32(GAME+0x58)+0x70 && n == 2 && args[0] == 1);
+        assert(MEMF(args[1]) == -1);
+        uint32_t part = MEM32(g_ecx+0x218) + args[0]*0x34;
+        assert(MEM8(part+0xe)&2);
+        if (!MEMF(part+0x20)) MEM8(part+0xe) |= 1;
+        glassHits++;
     }
     return 0;
 }
@@ -627,7 +634,7 @@ static void truck_seat(int occupied) {
     MEM32(truck + 0xac) = 0x21;
     fam_mat_identity(hle_ptr(truck + 0x10));
     mode = player_controls(MEM32(PLAYER + 0x98), MEM32(PLAYER + 0xac),
-                           MEM32(GAME + 0x5c), MEM32(GAME + 0x58));
+                           MEM32(GAME + 0x5c), MEM32(GAME + 0x58), NULL);
     assert(mode == (occupied ? TOUCH_GUNNER : TOUCH_FOOT));
 }
 
@@ -1227,11 +1234,18 @@ static void trigger_state(int allowed) {
     MEM32(g_ecx + 0xc8) = held + NUM * 4;
     MEM32(g_ecx + 0xd4) = pressed;
     MEM32(g_ecx + 0xd8) = pressed + NUM * 4;
-    for (int i=C_FIRE; i<=C_FIRE+SECOND; ++i)
-        MEMF(held + i*4) = MEMF(pressed + i*4) = 1;
+    // RT is bound to both fire and gas. B reloads on the gunner layout.
+    set(table, &(pad_bind){C_FIRE+SECOND, BTN(B_RT), 0});
+    set(table, &(pad_bind){C_ACCELERATE+SECOND, AX_RT, HALF_POS});
+    set(table, &(pad_bind){C_RELOAD, BTN(B_B), 0});
+    const int actions[] = { C_FIRE, C_FIRE+SECOND, C_RELOAD, C_ACCELERATE+SECOND };
+    for (size_t i=0; i<sizeof actions/sizeof *actions; ++i)
+        MEMF(held + actions[i]*4) = MEMF(pressed + actions[i]*4) = 1;
     __wrap_recomp_game_004F0620();
     for (int i=C_FIRE; i<=C_FIRE+SECOND; ++i)
         assert(MEMF(held + i*4) == allowed && MEMF(pressed + i*4) == allowed);
+    assert(MEMF(held + C_RELOAD*4) == 1 && MEMF(pressed + C_RELOAD*4) == 1);
+    assert(!MEMF(held + (C_ACCELERATE+SECOND)*4) && !MEMF(pressed + (C_ACCELERATE+SECOND)*4));
 }
 
 static void check_fire(XrSpaceLocationFlags flags, int allowed) {
@@ -1272,6 +1286,124 @@ static void gunner_camera(void) {
     trigger_state(1); // Original stick aim.
     thirdPerson = 0;
     MEM32(PLAYER + 0x1e8) = 0;
+    truck_seat(0);
+}
+
+void __real_recomp_game_00432D70(void) {
+    MEM32(g_ecx+0x94) += 14;
+}
+
+static void takeoff_timer(void) {
+    const uint32_t timer=0x1a000, frame=0x1b000, name=0x1c000, mission=0x1d000;
+    MEM32(MISSION+0x68) = mission;
+    MEM32(timer+0x68) = frame;
+    MEM32(frame+0x100) = name;
+    strcpy(hle_ptr(name),"odstartovani letadla pri vyprseni limitu");
+    strcpy(hle_ptr(mission),"mise16-letiste");
+    g_ecx = timer;
+    MEM32(timer+0x8c) = 3;
+    mode = TOUCH_FOOT;
+    MEM32(timer+0x94) = 20000;
+    __wrap_recomp_game_00432D70();
+    assert(MEM32(timer+0x94) == 20014);
+    MEM32(timer+0x94) = 45000;
+    for (int i=0; i<2000; ++i) __wrap_recomp_game_00432D70();
+    assert(MEM32(timer+0x94) == 45014);
+    mode = TOUCH_GUNNER;
+    __wrap_recomp_game_00432D70();
+    assert(MEM32(timer+0x94) == 45028);
+    mode = TOUCH_FOOT;
+    strcpy(hle_ptr(mission),"mise16-krajina");
+    __wrap_recomp_game_00432D70();
+    assert(MEM32(timer+0x94) == 45042);
+    strcpy(hle_ptr(mission),"mise16-letiste");
+    strcpy(hle_ptr(name),"odstartovani letadla pri priblizeni");
+    __wrap_recomp_game_00432D70();
+    assert(MEM32(timer+0x94) == 45056);
+    MEM32(MISSION+0x68) = 0;
+}
+
+static void windscreen(uint32_t car) {
+    const uint32_t parts=0x21000, ray=0x24000;
+    MEM32(car+0x288) = parts;
+    MEM32(car+0x28c) = parts+2*0x34;
+    MEM32(car+0x370) = 1;
+    for (int i=0; i<2; ++i) {
+        uint32_t p=parts+i*0x34, node=0x22000+i*0x1000;
+        MEM32(p) = node;
+        MEM16(p+0xc) = DEFORM_GLASS;
+        MEMF(p+0x20) = 100;
+        MEM32(node+0xac) = 1;
+        MEM32(node+0x100) = node+0x200;
+        strcpy(hle_ptr(node+0x200), i ? "g_car_7.Object07" : "g_car_7.WINDOW1");
+    }
+    g_ecx = GAME;
+    uint32_t sp = g_esp;
+    MEMF(ray) = -2;
+    MEMF(ray+8) = 120;
+    passenger_shot(car,ray);
+    assert(!glassHits);
+    MEMF(ray+8) = 0;
+    MEMF(ray) = -120;
+    passenger_shot(car,ray);
+    assert(glassHits == 1 && MEMF(parts+0x34+0x20) == 50);
+    passenger_shot(car,ray);
+    passenger_shot(car,ray);
+    assert(glassHits == 2 && !MEMF(parts+0x34+0x20));
+    assert(MEMF(parts+0x20) == 100 && g_ecx == GAME && g_esp == sp && MEMF(ray) == -120);
+}
+
+static void airport_camera(void) {
+    const uint32_t car = 0x20000, chassis = 0x1f000;
+    const float vehicle[16] = {0,0,1,0, 0,1,0,0, -1,0,0,0, 38,.66f,-275,1};
+    MEM32(PLAYER + 0x98) = MEM32(GAME + 0x58) = car;
+    MEM32(PLAYER + 0xac) = 1;
+    MEM32(PLAYER + 0x40c) = 9;
+    MEM32(PLAYER + 0x1e8) = 3;
+    MEM32(GAME + 0x5c) = CHASE_VIEW;
+    MEM32(car + 0x10) = 4;
+    MEM32(car + 0x68) = chassis;
+    MEM32(chassis + 0xac) = 0x21;
+    memcpy(hle_ptr(chassis + 0x10), vehicle, sizeof vehicle);
+    mode = player_controls(car, 1, CHASE_VIEW, car, "mise16-letiste");
+    assert(mode == TOUCH_GUNNER);
+    handTracked = 1;
+    hand = tracked = identity;
+    float base[16], actor[16], render[16];
+    // No shots until Tommy's model is parented to Paulie's car.
+    assert(!quest_character_view() && !player_pov(CAM, base, actor, 0));
+    trigger_state(0);
+    MEM32(MODEL + 0x120) = chassis;
+    MEMF(MODEL + 0x40) = 37.9f;
+    MEMF(MODEL + 0x44) = .27f;
+    MEMF(MODEL + 0x48) = -274.65f;
+    assert(player_pov(CAM, base, actor, 0) == MODEL);
+    assert(player_pov(CAM, render, actor, 1) == MODEL && !memcmp(base, render, sizeof base));
+    assert(base[8] == -1 && fabsf(base[12] - 37.875f) < .001f);
+    assert(base[13] > 1.7f && base[13] < 1.9f && base[14] == -274.65f);
+    windscreen(car);
+    trigger_state(1);
+    MEM8(PLAYER + 0x1e5) = 0;
+    MEM8(PLAYER + 0xada) = 1;
+    g_ecx = PLAYER;
+    __wrap_recomp_game_005937B0();
+    assert(!MEM8(PLAYER + 0x1e5));
+    MEM8(PLAYER + 0xada) = 0;
+    g_ecx = PLAYER;
+    __wrap_recomp_game_005937B0();
+    assert(MEM8(PLAYER + 0x1e5));
+    handTracked = 0;
+    trigger_state(0);
+    thirdPerson = 1;
+    fam_mat_identity(base);
+    assert(!player_pov(CAM, base, actor, 1) && base[10] == 1 && base[12] == 0);
+    trigger_state(1);
+    thirdPerson = 0;
+    MEM32(MODEL + 0x120) = MEM32(GAME + 0x58) = 0;
+    fam_mat_identity(hle_ptr(MODEL + 0x10));
+    MEM32(PLAYER + 0x1e8) = 0;
+    MEM8(PLAYER + 0x1e5) = 0;
+    MEM32(PLAYER + 0x40c) = 1;
     truck_seat(0);
 }
 
@@ -1373,6 +1505,8 @@ int main(void) {
     scripted_turns();
     stick_turns();
     gunner_camera();
+    takeoff_timer();
+    airport_camera();
     hand_tracking();
     focus_loss();
     touch_haptics();

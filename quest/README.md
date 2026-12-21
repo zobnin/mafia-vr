@@ -337,6 +337,17 @@ turns. Turning your head lets you look around without moving the gun.
 In first person, you can fire once the camera is attached to the truck
 and the headset is tracking the right controller.
 
+At the airport (`mise16-letiste`), get into the front passenger seat of
+Paulie's car. Tommy takes out the Thompson automatically as the chase
+begins. In first person, you stay in the cabin and fire through the
+windscreen. The first shot forward cracks the glass and the second
+shatters it. Aim at the plane's two engines with the right controller,
+hold the right trigger to fire and press B to reload. Click the right
+stick to switch between first and third person.
+The takeoff timer keeps at least 15 seconds in reserve until you board,
+so a delay on foot won't leave Paulie chasing an empty runway. The
+plane still takes off when Paulie's car gets close.
+
 In first person with brass knuckles equipped, a short, quick forward
 motion of the right controller triggers one punch. Turning your wrist or
 bringing your hand back does not trigger another punch. Alternatively,

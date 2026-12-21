@@ -81,6 +81,7 @@ target_link_options(main PRIVATE -Wl,--wrap=recomp_ls3df_10062030 -Wl,--wrap=rec
     -Wl,--wrap=recomp_game_00444D20
     -Wl,--wrap=recomp_game_00412140
     -Wl,--wrap=recomp_game_00508150
+    -Wl,--wrap=recomp_game_00432D70
     -Wl,--wrap=recomp_game_005D5910
     -Wl,--wrap=recomp_game_0044A0D0
     -Wl,--wrap=recomp_game_005A84A0 -Wl,--wrap=recomp_game_005FB060)

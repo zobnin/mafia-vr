@@ -495,7 +495,7 @@ static void sample_input(int *b, float *axis) {
         thirdPerson = !thirdPerson;
         pendingTurn = 0;
         if (test) fprintf(stderr,"[pov] %s camera %s person\n",
-                          touch.mode == TOUCH_GUNNER ? "truck" : "walking",thirdPerson ? "third" : "first");
+                          touch.mode == TOUCH_GUNNER ? "gunner" : "walking",thirdPerson ? "third" : "first");
     }
     static XrTime last;
     float dt = last ? (frame.predictedDisplayTime-last)*1.e-9f : frame.predictedDisplayPeriod*1.e-9f;
@@ -1242,11 +1242,18 @@ static uint32_t camera_player(uint32_t game, enum TouchMode mode) {
     uint32_t camera = MEM32(game + 0x50);
     uint32_t player = MEM32(game + 0xe4);
     if (!camera || !player || MEM32(game + 0x54) != player || !MEM32(player + 0x68)) return 0;
-    // Mode 23 alone does not guarantee the camera is attached to the
-    // current truck. Input, aiming and rendering must agree on this frame.
+    // Input, aiming and rendering must agree on the current vehicle.
     if (mode == TOUCH_GUNNER) {
-        uint32_t parent = MEM32(game + 0x4c);
-        if (!parent || MEM32(camera + 0x120) != parent) return 0;
+        uint32_t car = MEM32(game + 0x58);
+        if (car) {
+            uint32_t chassis = MEM32(car + 0x68);
+            if (MEM32(car + 0x10) != 4 || !chassis ||
+                MEM32(MEM32(player + 0x68) + 0x120) != chassis) return 0;
+        } else {
+            // Mode 23 can precede attachment to the truck bed.
+            uint32_t parent = MEM32(game + 0x4c);
+            if (!parent || MEM32(camera + 0x120) != parent) return 0;
+        }
     }
     return player;
 }
@@ -1260,11 +1267,14 @@ static uint32_t player_pov(uint32_t camera, float base[16], float actor[16], int
     uint32_t model = MEM32(player + 0x68), car = MEM32(player + 0x98);
     uint32_t attached = MEM32(game + 0x58);
     if (mode == TOUCH_GUNNER) {
-        float truck[16];
-        frame_matrix(MEM32(game + 0x4c), truck);
-        gunner_view(base, truck, thirdPerson);
+        float vehicle[16];
+        frame_matrix(attached ? MEM32(attached + 0x68) : MEM32(game + 0x4c), vehicle);
+        if (!attached) gunner_view(base, vehicle, thirdPerson);
         if (thirdPerson) return 0;
         frame_matrix(model, actor);
+        // The actor root stays in the passenger seat while the animated
+        // pelvis leans out. Keep the headset and the gun inside together.
+        if (attached) seated_view(base, vehicle, actor, .90f, 0);
         return model;
     }
     if ((car && car != attached) || (attached && MEM32(attached + 0x10) != 4)) return 0;
@@ -1426,7 +1436,7 @@ static int equipped(uint32_t player) {
 int quest_block_fire(void) {
     if (!stereo || thirdPerson) return 0;
     uint32_t player = active_character();
-    // Don't fire down the stock camera ray while waiting for the truck.
+    // Don't fire down the stock camera ray while waiting for attachment.
     if (!player) return fam_touch_mode() == TOUCH_GUNNER;
     XrPosef pose;
     return equipped(player) && !right_pose(&pose);
@@ -1710,9 +1720,11 @@ static void draw_overlays(void) {
     }
     if (fps) {
         float plane[2][16], rect[2][4];
+        // Leave the centre clear for the plane and its damage bar.
+        float offset = mode == TOUCH_GUNNER && MEM32(player_game()+0x58) ? -.68f : 0;
         if (stereo) hud_projection(plane,tracked,views);
         for (int i=0; i<2; ++i) {
-            rect[i][0] = stereo ? plane[i][12] : 0;
+            rect[i][0] = stereo ? plane[i][12] + offset*plane[i][0] : offset;
             rect[i][1] = stereo ? plane[i][13]+.9f*plane[i][5] : .93f;
             rect[i][2] = .092f;
             rect[i][3] = stereo ? .0266f : .0355f;
@@ -1732,6 +1744,63 @@ static void draw_overlays(void) {
     for (int i=0; i<4; ++i) if (enabled[i]) glEnable(caps[i]);
 }
 
+// At the airport a 60 s fallback can launch the plane while Tommy is
+// still on foot. Paulie then starts a chase with no plane to shoot at.
+// Reserve 15 s after boarding. The normal 75 m proximity trigger
+// runs in a separate script. Game 1.2 adds elapsed ms at 0x46d3eb.
+extern void __real_recomp_game_00432D70(void);
+void __wrap_recomp_game_00432D70(void) {
+    uint32_t actor = g_ecx;
+    if (MEM32(actor+0x8c) == 3 && MEM32(actor+0x94) > 45000) {
+        uint32_t mission = MEM32(0x63788c);
+        uint32_t level = mission ? MEM32(mission+0x68) : 0;
+        uint32_t frame = MEM32(actor+0x68);
+        uint32_t name = frame ? MEM32(frame+0x100) : 0;
+        if (level && airport_mission(hle_ptr(level)) &&
+            name && !strcmp(hle_ptr(name),"odstartovani letadla pri vyprseni limitu") &&
+            fam_touch_mode() != TOUCH_GUNNER)
+            MEM32(actor+0x94) = 45000;
+    }
+    __real_recomp_game_00432D70();
+}
+
+// The game ignores the shooter's own car. On the runway, the first two
+// forward shots crack and then shatter the Airflow's 100 HP windscreen.
+// Use the glass branch of the car hit handler (0x423858..0x4238b2) alone
+// so the shot continues past the glass without applying a chassis impulse.
+static void passenger_shot(uint32_t car, uint32_t direction) {
+    uint32_t chassis = MEM32(car+0x68);
+    if (!chassis || !MEM32(car+0x370)) return;
+    float vehicle[16];
+    frame_matrix(chassis,vehicle);
+    // The shot vector includes the weapon's range.
+    const float *ray = hle_ptr(direction);
+    float range = sqrtf(dot3(ray,ray));
+    if (!(dot3(ray,vehicle+8) > .7f*range)) return;
+    uint32_t first = MEM32(car+0x288), end = MEM32(car+0x28c);
+    if (!first || end <= first || (end-first)%0x34) return;
+    for (uint32_t p=first; p<end; p+=0x34) {
+        if (MEM16(p+0xc) != DEFORM_GLASS || (MEM8(p+0xe)&1)) continue;
+        uint32_t pane = MEM32(p);
+        if (!pane || !(MEM32(pane+0xac)&1)) continue;
+        uint32_t name = MEM32(pane+0x100);
+        if (!name || strcasecmp(hle_ptr(name),"g_car_7.Object07")) continue;
+        MEMF(p+0x20) = fmaxf(0, MEMF(p+0x20) - 50.f);
+        MEM8(p+0xe) |= 2;
+        MEM32(car+0x168) |= 2;
+        uint32_t saved = g_ecx;
+        // 0x5624d1 uses a unit direction for the initial shard velocities.
+        g_esp -= 12;
+        for (int i=0; i<3; ++i) MEMF(g_esp+4*i) = ray[i]/range;
+        g_ecx = car+0x70;
+        hle_call_guest(0x4d6670, 2, (uint32_t[]){(p-first)/0x34, g_esp});
+        g_esp += 12;
+        g_ecx = saved;
+        if (test) fprintf(stderr,"[glass] windscreen %.0f HP, flags %#x\n", MEMF(p+0x20), MEM8(p+0xe));
+        return;
+    }
+}
+
 static uint32_t pendingMuzzle;
 extern void __real_recomp_game_005A84A0(void);
 void __wrap_recomp_game_005A84A0(void) {
@@ -1739,6 +1808,8 @@ void __wrap_recomp_game_005A84A0(void) {
     int own = game && shooter && shooter==MEM32(game+0xe4);
     int trackedShot = own && quest_first_person();
     if (trackedShot) pendingMuzzle=MEM32(g_esp+40);
+    if (trackedShot && fam_touch_mode() == TOUCH_GUNNER && MEM32(game+0x58))
+        passenger_shot(MEM32(game+0x58), g_esp+20);
     if (test && own && (trackedShot || fam_touch_mode() == TOUCH_GUNNER)) {
         if (MEM32(g_esp+44)==1) single=g_ecx;
         float *r=testRay;
@@ -1858,7 +1929,7 @@ static void restore_item(HeldModel model) {
 
 // The effect manager (0x5a5f07) emits the flash and smoke after the
 // player tick has restored the animated weapon. Resolve the tracked pose
-// again here because the truck may have moved since the shot.
+// again here because the vehicle may have moved since the shot.
 static HeldModel place_emitter(uint32_t muzzle) {
     if (!quest_first_person()) return (HeldModel){0};
     uint32_t game = player_game(), player = MEM32(game+0xe4), cam = MEM32(game+0x50);
@@ -2131,7 +2202,7 @@ void __wrap_recomp_game_005937B0(void) {
         return;
     }
     // 0x58ff7d applies mouse yaw to the on-foot heading. The gunner's
-    // heading is local to the truck. Only the view follows the headset.
+    // heading is local to the vehicle. Only the view follows the headset.
     float yaw = gunner ? 0 : head_yaw(tracking_origin(), tracked, bodyYaw);
     float direction[3];
     memcpy(direction, hle_ptr(player + 0x30), sizeof direction);
@@ -2276,7 +2347,7 @@ void __wrap_recomp_ls3df_10062030(void) {
     float chassis[16], wheel[16];
     CabinGlass glass = {.chassis=chassis};
     DriverGrip grip = {0};
-    if (model && MEM32(player_game()+0x5c) == CHASE_VIEW) {
+    if (model && fam_touch_mode() == TOUCH_CAR && MEM32(player_game()+0x5c) == CHASE_VIEW) {
         uint32_t car = MEM32(player_game()+0x58);
         const char *family = hle_ptr(car+0x218c);
         frame_matrix(MEM32(car+0x68),chassis);

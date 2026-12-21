@@ -272,8 +272,9 @@ enum TouchMode fam_touch_mode(void) {
     uint32_t game = active_game(), player = game ? MEM32(game + 0xe4) : 0;
     if (!player) return TOUCH_MENU;
     if (fam_cutscene_playing()) return TOUCH_CUTSCENE;
+    uint32_t name = MEM32(MEM32(GAME_MISSION) + 0x68);
     return player_controls(MEM32(player + 0x98), MEM32(player + 0xac),
-                           MEM32(game + 0x5c), MEM32(game + 0x58));
+                           MEM32(game + 0x5c), MEM32(game + 0x58), name ? hle_ptr(name) : NULL);
 }
 #endif
 static void pad_update(void) {

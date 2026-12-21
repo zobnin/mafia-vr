@@ -130,13 +130,21 @@ static void layout_tests(void) {
 }
 
 static void gunner_tests(void) {
-    const enum TouchMode gunner = player_controls(42, UINT32_MAX, 23, 0);
+    const enum TouchMode gunner = player_controls(42, UINT32_MAX, 23, 0, NULL);
     assert(gunner == TOUCH_GUNNER);
-    assert(player_controls(0, UINT32_MAX, 23, 0) == TOUCH_FOOT);
-    assert(player_controls(42, 0, 23, 0) == TOUCH_CAR);
-    assert(player_controls(42, UINT32_MAX, 8, 42) == TOUCH_CAR);
-    assert(player_controls(42, UINT32_MAX, 23, 42) == TOUCH_CAR);
-    assert(player_controls(42, UINT32_MAX, 17, 0) == TOUCH_CAR);
+    assert(player_controls(0, UINT32_MAX, 23, 0, NULL) == TOUCH_FOOT);
+    assert(player_controls(42, 0, 23, 0, NULL) == TOUCH_CAR);
+    assert(player_controls(42, UINT32_MAX, 8, 42, NULL) == TOUCH_CAR);
+    assert(player_controls(42, UINT32_MAX, 23, 42, NULL) == TOUCH_CAR);
+    assert(player_controls(42, UINT32_MAX, 17, 0, NULL) == TOUCH_CAR);
+
+    const char *airport = "mise16-letiste";
+    assert(player_controls(42, 0, CHASE_VIEW, 42, airport) == TOUCH_CAR);
+    assert(player_controls(42, 1, DOOR_VIEW, 42, airport) == TOUCH_CAR);
+    assert(player_controls(42, 1, CHASE_VIEW, 43, airport) == TOUCH_CAR);
+    assert(player_controls(42, 1, CHASE_VIEW, 42, "mise15-mesto") == TOUCH_CAR);
+    assert(player_controls(42, 1, CHASE_VIEW, 42, airport) == TOUCH_GUNNER);
+    assert(player_controls(42, 3, CHASE_VIEW, 42, airport) == TOUCH_GUNNER);
 
     // A held accelerator must not fire on the switch to the truck bed.
     flat = 0;

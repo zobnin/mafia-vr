@@ -8,7 +8,6 @@
 
 // Game.exe 1.2. A car uses mode 7 temporarily while the player is
 // climbing through the door, regardless of the selected driving view.
-enum { WALK_VIEW = 1, DOOR_VIEW = 7, CHASE_VIEW = 8 };
 enum PlayerView { NATIVE_VIEW, SEATED, THROUGH_DOOR, WALKING };
 
 // Borrow the player's glass transforms for one scene draw. LS3D can update

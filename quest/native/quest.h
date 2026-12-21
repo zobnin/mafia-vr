@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <strings.h>
 
 extern int quest_width, quest_height;
 
@@ -32,14 +33,23 @@ typedef struct {
 } MenuFocus;
 int fam_menu_focus(MenuFocus *focus);
 enum TouchMode { TOUCH_MENU, TOUCH_FOOT, TOUCH_CAR, TOUCH_CUTSCENE, TOUCH_GUNNER };
+enum { WALK_VIEW = 1, DOOR_VIEW = 7, CHASE_VIEW = 8 };
+
+static inline int airport_mission(const char *mission) {
+    return mission && !strcasecmp(mission, "mise16-letiste");
+}
 
 // Game 1.2 attaches the gunner to the truck with seat -1 (0x572214)
 // and selects camera 23 (0x57234c). The camera has no driving target.
-// Like 0x593a13, route this player through the on-foot controls.
+// At the airport Paulie takes seat 0. The normal passenger handler
+// (0x593a76 -> 0x592b70) also reads fire and reload from the foot layout.
 static inline enum TouchMode player_controls(uint32_t vehicle, uint32_t seat,
-                                             uint32_t cameraMode, uint32_t drivingTarget) {
+                                             uint32_t cameraMode, uint32_t drivingTarget,
+                                             const char *mission) {
     if (!vehicle) return TOUCH_FOOT;
     if (seat == UINT32_MAX && cameraMode == 23 && !drivingTarget) return TOUCH_GUNNER;
+    if (seat >= 1 && seat <= 3 && drivingTarget == vehicle && cameraMode == CHASE_VIEW &&
+        airport_mission(mission)) return TOUCH_GUNNER;
     return TOUCH_CAR;
 }
 enum TouchMode fam_touch_mode(void);

@@ -1382,7 +1382,7 @@ int quest_block_fire(void) {
 // Game 1.2 draws the cinema bars at 0x5fb505, the player's blood
 // splatter at 0x5fb52c and the sight at 0x5fc213. Leave HUD timers alone.
 extern void __real_recomp_game_005FB060(void);
-static uint32_t hudFlags;
+static uint32_t hudFlags, cutsceneFadeRGB;
 uint32_t quest_hud_flags(void) { return hudFlags; }
 int quest_dashboard(void) { return dash.ready && fam_touch_mode()==TOUCH_CAR; }
 void __wrap_recomp_game_005FB060(void) {
@@ -1415,10 +1415,13 @@ void __wrap_recomp_game_005FB060(void) {
     }
     MEM32(flags) &= ~hidden;
     hudFlags = stereo ? MEM32(flags) : 0;
+    // The recorder sets opacity and RGB separately at 0x5fa410. Only
+    // match this colour while G_Interface is drawing the active fade.
+    cutsceneFadeRGB = stereo && MEMF(hud + 0x4484) > 0 ? MEM32(hud + 0x4488) : 0;
     if (hideSpawnCar) MEM32(fade) = 0xff000000;
     __real_recomp_game_005FB060();
     if (hideSpawnCar) MEM32(fade) = color;
-    hudFlags = 0;
+    hudFlags = cutsceneFadeRGB = 0;
     MEM32(flags) |= hidden;
 }
 
@@ -2186,9 +2189,11 @@ void __wrap_recomp_ls3df_10062030(void) {
 }
 
 int quest_fade_uniforms(int matrix, const void *vertices, unsigned width, unsigned height) {
-    if (!hud_fade(vertices, width, height)) return 0;
-    int alpha = ((const ScreenVertex *)vertices)->color >> 24;
-    if (alpha > frameFade) frameFade = alpha;
+    if (!hud_fade(vertices, width, height, cutsceneFadeRGB)) return 0;
+    // Only black fades queue a skip before the cutscene starts.
+    uint32_t argb = ((const ScreenVertex *)vertices)->color;
+    int alpha = argb >> 24;
+    if (!(argb & 0xffffff) && alpha > frameFade) frameFade = alpha;
     if (!stereo) return 0;
     // Cancel the D3D half-pixel offset at the top and left edges. Leave
     // the original alpha, blending and ordering relative to text intact.

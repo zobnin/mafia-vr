@@ -67,10 +67,12 @@ static inline int radar_marker(ScreenVertex out[4], const ScreenVertex v[4]) {
     return 1;
 }
 
-// Both G_Interface and the mission scripts draw solid fades. The former
-// extends one pixel past the viewport, the latter overscans on all sides.
-static inline int hud_fade(const ScreenVertex v[4], unsigned width, unsigned height) {
-    if (!width || !height || (v[0].color & 0xffffff)) return 0;
+// Accept black fades and the current recording's solid colour. A white
+// loading panel can also cover all four corners outside the recording.
+static inline int hud_fade(const ScreenVertex v[4], unsigned width, unsigned height,
+                           uint32_t cutsceneRGB) {
+    uint32_t rgb = v[0].color & 0xffffff;
+    if (!width || !height || (rgb && rgb != cutsceneRGB)) return 0;
     unsigned corners = 0;
     for (int i = 0; i < 4; ++i) {
         if (v[i].color != v[0].color) return 0;

@@ -127,23 +127,28 @@ static void hud_tests(void) {
         {.x=0, .y=0}, {.x=641, .y=0}, {.x=0, .y=481}, {.x=641, .y=481}
     };
     for (int i=0; i<4; ++i) v[i].color = 0xff000000;
-    assert(hud_fade(v,640,480));
+    assert(hud_fade(v,640,480,0));
     for (int i=0; i<4; ++i) {
         v[i].x = (i&1) ? 643 : -2;
         v[i].y = (i&2) ? 483 : -2;
         v[i].color = 0x74000000;
     }
-    assert(hud_fade(v,640,480));
-    v[2].color = 0xff000000;
-    assert(!hud_fade(v,640,480));  // gradient
+    assert(hud_fade(v,640,480,0));
+    // record15i flashes orange. The same track fades to white in 08b and 20x.
+    for (int i=0; i<4; ++i) v[i].color = 0x74ffd277;
+    assert(hud_fade(v,640,480,0xffd277));
+    assert(!hud_fade(v,640,480,0xffffff));
+    v[2].color = 0xffffd277;
+    assert(!hud_fade(v,640,480,0xffd277));  // gradient
     v[2].color = v[0].color;
     v[2].y = v[3].y = 60;
-    assert(!hud_fade(v,640,480));  // narrow strip
+    assert(!hud_fade(v,640,480,0xffd277));  // narrow strip
     v[2] = v[3] = (ScreenVertex){.x=643,.y=483,.color=v[0].color};
-    assert(!hud_fade(v,640,480));  // one corner missing
+    assert(!hud_fade(v,640,480,0xffd277));  // one corner missing
     for (int i=0; i<4; ++i) v[i].color = 0xffffffff;
     v[2].x = -2;
-    assert(!hud_fade(v,640,480));  // loading panel
+    assert(hud_fade(v,640,480,0xffffff));
+    assert(!hud_fade(v,640,480,0));  // loading panel
 
     // The right eye's left edge constrains both eyes to the same angular size.
     XrView eyes[2] = {

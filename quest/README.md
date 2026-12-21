@@ -208,10 +208,14 @@ opposite sides of the wheel. The rival's Bugatti fits both clusters inside
 the rim. The damage bar sits below the radar. Race time, lap times,
 position and lap count stay together on the upper-right HUD.
 
-In-engine cutscenes omit the cinema bars and fade across the entire view
-while titles and subtitles stay on the HUD plane. During the newspaper
-montages in `i04`, `15a` and `20x`, the background stays black in every
-direction. Opening the pause menu hides the papers until play resumes.
+In-engine cutscenes omit the cinema bars. Black fades, the orange flash
+when the tanker explodes in `15i` and the white fades in `08b` and `20x`
+cover the entire view in both eyes. Titles, subtitles and the photos in
+`08b` stay on the HUD plane.
+
+During the newspaper montages in `i04`, `15a` and `20x`, the background
+stays black in every direction. Opening the pause menu hides the papers
+until play resumes.
 At Salieri's, each paper appears as its animation begins. When the
 camera cuts to the bar, the stack under the table disappears and the
 newspaper in Salieri's hands stays visible.

@@ -119,7 +119,7 @@ static inline int flare_projection(float out[2][16], XrPosef head, const XrView 
     return 1;
 }
 
-// Both eyes see one fixed point along the Touch aim axis. Crossing a
+// Both eyes see one fixed point along the hand or headset axis. Crossing a
 // collision volume or a gap in a fence must never move that point.
 static const float reticleDistance = 10.f;
 static inline int reticle_center(float xy[2], XrPosef pointer, const XrView *eye) {

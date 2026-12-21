@@ -148,10 +148,11 @@ bindings intact and uses its own Touch layout.
 
 | Touch input | On foot | In a car |
 |---|---|---|
-| Left stick | Move relative to your view, tilt for speed | Steer progressively |
+| Left stick | Move relative to Tommy's heading, tilt for speed | Steer progressively |
 | Right stick left / right | Snap or smooth turn in first person (default 45°), smooth turn in third person | No camera movement |
 | Right stick up / down | Next / previous weapon, zoom in / out while scoped | Unassigned |
-| Right Touch pose | Aim, swing a melee weapon or punch with brass knuckles in first person | Unused |
+| Headset | Look around, aim guns in third person | Look around |
+| Right Touch pose | Aim in first person or through the scope, swing or punch in first person | Unused |
 | Right / left trigger | Fire / toggle rifle scope | Accelerate / brake or reverse |
 | B | Reload | Toggle speed limiter |
 | A | Climb an obstacle or jump | Handbrake |
@@ -322,8 +323,13 @@ keep throwables and melee weapons at the controller. The renderer hides the
 entire player model and draws the held item separately at the right
 controller pose, using the scene's depth and lighting. The external
 camera's character fade does not affect the held item in first person.
-Third person restores the full player model and the game's exterior
-camera with head tracking.
+
+In third person, turn your head to aim a gun. The crosshair stays 10 m
+straight ahead of the headset. You can look up at a window or shoot to
+one side while walking straight ahead. The right stick still turns Tommy
+and the exterior camera together. If Tommy has lowered his gun, a short
+trigger press raises it. Press again to fire. Aiming works even when the
+headset loses sight of the right controller.
 
 In VR, equip the Mosin-Nagant and tap the left trigger in either walking
 view to open the scope. Point the right controller to aim and press the
@@ -387,23 +393,25 @@ trigger for more than 0.4 seconds and release. A shorter press cancels
 the windup. Only the bottle is visible during this animation. The game
 controls the release and flight.
 
-Point the right Touch controller to aim independently of your gaze. In
-first person both eyes see the crosshair 10 m from the controller along
-the barrel. It stays at that distance as you aim across railings or past
-the edge of cover. On foot, the game finds the target under the crosshair
-as seen from between your eyes. The shot travels from the muzzle toward
-that point, even when you hold the gun low or to one side. Weapon spread
-and cover in front of the muzzle can still affect where the shot lands.
-When firing from a vehicle, aim along the barrel.
-The flash and smoke start at the tracked muzzle, including when firing
-from the moving truck. The smoke then drifts independently of the weapon.
-The compact crosshair stays level with the horizon as you tilt your head
-or roll your wrist.
-The gap between its strokes follows the game's spread. The sight
-can move off-screen. Press the right trigger to fire. If tracking is
-unavailable, the held model stays in view at the lower right.
-The crosshair disappears and firing is suspended until
-tracking returns. The virtual screen retains the game's
+In first person, point the right Touch controller to aim independently of
+your gaze. Both eyes see the crosshair 10 m from the controller along
+the barrel. The sight can move off-screen. If the headset loses track of
+the controller, the weapon stays visible at the lower right. The sight
+disappears and firing pauses until tracking returns.
+
+In both walking views, the crosshair stays at a fixed distance as you aim
+across railings or past the edge of cover. It stays level as you tilt
+your head or roll your wrist. The gap between its strokes follows the
+game's spread. Press the right trigger to fire. The game finds the target
+under the crosshair as seen from between your eyes. The shot travels
+from the muzzle toward that point. Weapon spread and cover in front of
+the muzzle can still affect where the shot lands.
+
+In first person in a vehicle, aim along the barrel. The flash and smoke
+start at the tracked muzzle, including when firing from the moving truck.
+The smoke then drifts independently of the weapon.
+
+The virtual screen retains the game's
 external camera and continuous right-stick look. On that screen click the
 right stick for objectives and hold X while moving it left or right to
 cycle weapons.
@@ -442,8 +450,9 @@ the regular controls, audio and graphics preferences unchanged.
   to centre between turns. Choose **Smooth** for continuous turning.
   Push the stick further left or right to turn faster, up to 120° per second.
 * **Crosshair** starts on. Turning it off hides both the fixed-distance VR
-  crosshair and the original HUD sight. With it off, shots follow the
-  barrel directly. This setting has no effect on the rifle scope.
+  crosshair and the original HUD sight. In first person, shots then follow
+  the barrel directly. In third person you still aim with your head.
+  This setting has no effect on the rifle scope.
 
 The game saves these settings in `userdata/quest-display.cfg`. It reads
 older numeric profiles and writes named settings such as `turn=smooth`,
@@ -455,8 +464,10 @@ a setting.
 Menus and videos use a 4:3 panel. In stereo mode the renderer targets a
 texture array with two layers. It adjusts the LS3D camera for
 visibility, renders both views with GLES multiview and restores the camera
-for simulation. The player tick and the visible equipped model use the
-right controller's OpenXR aim pose sampled at the headset's display time.
+for simulation. In first person the player tick and the visible equipped
+model use the right controller's OpenXR aim pose. In third person on foot,
+the player tick traces from the tracked exterior camera and the game
+fires from the animated muzzle. Both poses use the predicted display time.
 During play OpenXR paces frames in place of the game's 16 ms minimum.
 
 The GLES thread runs the driver on the same EGL context and pbuffer used
@@ -547,7 +558,7 @@ assume the default menu order. During these runs, creating an empty file named
 bottom-up RGBA8 in `left.rgba` or `right.rgba`. The panel only uses the left
 layer. The last `[xr]` images line in the log gives the width and height
 per layer. The capture lines identify the layers that were read back.
-Use `capture-shot` to capture the next shot in first person or from the
+Use `capture-shot` to capture the next shot in either walking view or from the
 truck. To check the muzzle flash in 09-05, set `hand -17 -7` after
 `level`, create `capture-shot` and send `rt`. Check that the flash touches
 the end of the barrel in both eyes.
@@ -621,10 +632,15 @@ entries record the actual in-game shot vectors. For single projectiles,
 `[ray] queued` gives the segment length from the muzzle before moving
 objects are tested. For a shot with a visible crosshair, `[sight]` reports
 the centre and the projected shot's offset in pixels for each eye. On foot
-it samples the shot at the target depth measured along the barrel from
-the controller. In a vehicle it samples at 10 m. With `level` and
+it samples the shot at the target depth along the controller or headset
+axis. In a vehicle it samples at 10 m. In first person with `level` and
 `hand 0 0`, fire at a nearby wall. The two eyes should show opposite
 horizontal offsets and no consistent vertical bias over several shots.
+In third person on foot, use `lost`, `turn -45` and `tilt 15` to aim down
+and left without controller tracking. Check that `[ray]` follows the head
+and `walk` keeps the original heading. The shot frame can already show
+camera recoil. Compare against the frame just before firing.
+Reset with `turn 0` and `tilt 0`.
 With the Mosin-Nagant in VR, use `level`, `hand 0 -6` and `lt` to enter
 camera 5. Check the circular sight and magnification in both eyes.
 Send `stickup`, `stickdown`, `stickdown` at least one second apart.

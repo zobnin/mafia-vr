@@ -1446,6 +1446,13 @@ static int equipped(uint32_t player) {
            !MEM32(player+0x6f8) && !MEM32(player+0x700);
 }
 
+// Only the selected exterior walking view uses the headset to aim.
+// Temporary exterior shots, vehicle gunners and the scope keep their controls.
+static int head_aim(uint32_t player) {
+    return player && thirdPerson && !scope_view() && fam_touch_mode() == TOUCH_FOOT &&
+           player_in_control(player) && equipped(player);
+}
+
 int quest_block_fire(void) {
     if (!stereo || (thirdPerson && !scope_view())) return 0;
     uint32_t player = active_character();
@@ -1480,11 +1487,12 @@ void __wrap_recomp_game_005FB060(void) {
     else if (MEM32(mission + 0x78) == 10)
         hideSpawnCar = fam_touch_mode() == TOUCH_CAR;
 
-    int vrSight = stereo && quest_first_person();
+    int firstPerson = quest_first_person();
+    int vrSight = firstPerson || head_aim(active_character());
     // Camera 5 sets 0x20000 at 0x5f322a. Its 4:3 mask (0x5fb56f)
     // belongs on the flat screen only. Keep the other HUD draws intact.
     const uint32_t scopeMask = 0x20000;
-    uint32_t hidden = MEM32(flags) & ((stereo ? bars | scopeMask : 0) | (vrSight ? blood : 0) |
+    uint32_t hidden = MEM32(flags) & ((stereo ? bars | scopeMask : 0) | (firstPerson ? blood : 0) |
                                      (vrSight || !display.crosshair ? sight : 0));
     if (display.crosshair && vrSight && (hidden & sight) &&
         !(MEM32(flags) & 0x801) && !(MEM32(player_game() + 0x64) & 8)) {
@@ -1577,11 +1585,16 @@ static void check_reticle(XrPosef pointer, const float center[4]) {
     }
 }
 
-static void draw_reticle(void) {
-    XrPosef pointer;
-    if (!right_pose(&pointer)) return;
-    uint32_t player = MEM32(player_game() + 0xe4);
-    if (!equipped(player)) return;
+static int reticle_pose(XrPosef *pointer) {
+    uint32_t player = active_character();
+    if (head_aim(player)) {
+        *pointer = tracked;
+        return 1;
+    }
+    return trackedGun && quest_first_person() && equipped(player) && right_pose(pointer);
+}
+
+static void draw_reticle(XrPosef pointer) {
     static GLuint program;
     static GLint center = -1, gap = -1, extent = -1, horizonUp = -1;
     static int initialized;
@@ -1730,7 +1743,8 @@ static void draw_overlays(void) {
     int playing = touch_playing(mode);
     unsigned fps = playing ? frame_rate(&rate,SDL_GetTicks()) : 0;
     if (!playing) rate = (FrameRate){0};
-    int sight = trackedGun && reticleGap > 0 && quest_first_person();
+    XrPosef pointer;
+    int sight = reticleGap > 0 && reticle_pose(&pointer);
     int hurt = damageScreen[2] > 0 && frameFade < 128 && !door.opacity && quest_first_person();
     int scope = scopeFrame && stereo && mode == TOUCH_FOOT && !frameFade;
     if (frameFade || door.opacity > 0 || scope) fps = 0;
@@ -1758,7 +1772,7 @@ static void draw_overlays(void) {
     glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     if (scope) draw_panel(4,NULL,0);
     if (hurt) draw_panel(3,NULL,0);
-    if (sight && !scope) draw_reticle();
+    if (sight && !scope) draw_reticle(pointer);
     if (menu) {
         float rect[2][4];
         menu_outline(rect[0],&focus);
@@ -1857,7 +1871,7 @@ void __wrap_recomp_game_005A84A0(void) {
     if (trackedShot) pendingMuzzle=MEM32(g_esp+40);
     if (trackedShot && fam_touch_mode() == TOUCH_GUNNER && MEM32(game+0x58))
         passenger_shot(MEM32(game+0x58), g_esp+20);
-    if (test && own && (trackedShot || fam_touch_mode() == TOUCH_GUNNER)) {
+    if (test && own && (trackedShot || head_aim(active_character()) || fam_touch_mode() == TOUCH_GUNNER)) {
         if (MEM32(g_esp+44)==1) single=g_ecx;
         float *r=testRay;
         memcpy(r,hle_ptr(g_esp+8),sizeof testRay);
@@ -2219,9 +2233,21 @@ void __wrap_recomp_game_00586190(void) {
     }
 }
 
-// The player tick samples the scene camera for the aim ray. Rendering
-// and locomotion use the headset.
+// The game selects a target along the scene camera ray at 0x590be1.
+// Never feed this temporary pose back into the next camera update.
 extern void __real_recomp_game_005937B0(void);
+static void aimed_player_tick(uint32_t player, uint32_t cam, const float original[16],
+                              const float aim[16], int pointing) {
+    uint8_t freeAngle = MEM8(player+0x1ed);
+    if (pointing) MEM8(player+0x1ed) = 1; // allow aim outside the body's forward half at 0x5851cd
+    memcpy(hle_ptr(cam + 0x10), aim, 16*sizeof(float));
+    __real_recomp_game_005937B0();
+    if (pointing) MEM8(player+0x1ed) = freeAngle;
+    // A script or view change during the tick can replace the matrix.
+    if (!memcmp(hle_ptr(cam + 0x10), aim, 16*sizeof(float)))
+        memcpy(hle_ptr(cam + 0x10), original, 16*sizeof(float));
+}
+
 void __wrap_recomp_game_005937B0(void) {
     uint32_t game = player_game(), player = g_ecx;
     uint32_t cam = game ? MEM32(game + 0x50) : 0;
@@ -2245,8 +2271,16 @@ void __wrap_recomp_game_005937B0(void) {
                 MEMF(player+0x644),MEM32(0x6bf980+0x4210),MEM32(0x6bf980+0x4454),MEM32(player+0x40c));
     }
     if (thirdPerson && !scope_view()) {
-        if (gunner && equipped(player)) keep_weapon_ready(player);
-        __real_recomp_game_005937B0();
+        if (head_aim(player)) {
+            // Use the same exterior camera and recentered head pose as
+            // the stereo draw. Leave Tommy's heading and muzzle untouched.
+            frame_matrix(cam, original);
+            tracked_camera(aim, original, view_origin(), tracked);
+            aimed_player_tick(player, cam, original, aim, 1);
+        } else {
+            if (gunner && equipped(player)) keep_weapon_ready(player);
+            __real_recomp_game_005937B0();
+        }
         analog_velocity(player);
         return;
     }
@@ -2285,9 +2319,6 @@ void __wrap_recomp_game_005937B0(void) {
         tracked_camera(eyes, base, origin, tracked);
         reticle_camera(aim, eyes+12, item.barrel);
     }
-    uint8_t freeAngle = MEM8(player+0x1ed);
-    if (pointing) MEM8(player+0x1ed) = 1; // allow aim outside the body's forward half at 0x5851cd
-    memcpy(hle_ptr(cam + 0x10), aim, sizeof aim);
     // Reset the double-tap detector before 0x58fc8b can overwrite the
     // current pose and synthesize a jump press on a second strafe.
     if (!gunner) {
@@ -2299,12 +2330,9 @@ void __wrap_recomp_game_005937B0(void) {
             (MEM32(player + 0x70) & 0x1ff) == 0x67)
             MEM32(player + 0x44c) = 0;
     }
-    __real_recomp_game_005937B0();
-    if (pointing) MEM8(player+0x1ed) = freeAngle;
+    aimed_player_tick(player, cam, original, aim, pointing);
     if (item.root && item.root == MEM32(player+0x564)) restore_item(item);
     analog_velocity(player);
-    if (!memcmp(hle_ptr(cam + 0x10), aim, sizeof aim))
-        memcpy(hle_ptr(cam + 0x10), original, sizeof original);
     if (!gunner) finish_weapon_change(player);
     if (test) {
         static uint32_t last, frame, lastAction;

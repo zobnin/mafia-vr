@@ -46,8 +46,10 @@ void __real_recomp_game_00586190(void) {
     g_esp += 4;
 }
 static float tickCamera[16], tickGun[16];
+static uint8_t tickFreeAngle;
 void __real_recomp_game_005937B0(void) {
     doubleTap = MEM32(g_ecx + 0xae4);
+    tickFreeAngle = MEM8(g_ecx + 0x1ed);
     memcpy(tickCamera,hle_ptr(CAM+0x10),sizeof tickCamera);
     uint32_t gun = MEM32(PLAYER+0x564);
     if (gun) memcpy(tickGun,hle_ptr(gun+0x10),sizeof tickGun);
@@ -1454,6 +1456,78 @@ static void crosshair_aim(void) {
     MEM8(PLAYER+0x1e5)=0;
 }
 
+static void third_person_aim(void) {
+    const uint32_t hud = 0x6bf980, flags = hud + 0x40a4, gun = 0x20000;
+    float exterior[16], weapon[16];
+    fam_mat_identity(exterior);
+    exterior[13] = 2.2f;
+    exterior[14] = -3.f;
+    memcpy(hle_ptr(CAM+0x10),exterior,sizeof exterior);
+    fam_mat_identity(weapon);
+    weapon[12] = .32f;
+    memcpy(hle_ptr(gun+0x10),weapon,sizeof weapon);
+    MEM32(PLAYER+0x564) = gun;
+    MEM32(PLAYER+0x40c) = 2;
+    MEMF(PLAYER+0x428) = 3.f;
+    analog_walk = 1;
+    touch.walk_y = -1;
+    thirdPerson = 1;
+    // The player already absorbed 30 degrees before R3. Aim another
+    // 75 degrees right and 20 degrees up, leaning off the camera axis.
+    bodyYaw = .52359878f;
+    tracked = yaw_origin(identity, -1.83259571f);
+    float s = sinf(.17453293f), c = cosf(.17453293f);
+    XrQuaternionf q = tracked.orientation;
+    tracked.orientation = (XrQuaternionf){q.w*s, q.y*c, -q.y*s, q.w*c};
+    tracked.position.y = .12f;
+    hand = yaw_origin(identity, 1.f);
+    for (int kind=1; kind<=3; ++kind) {
+        MEM32(PLAYER+0x1e8) = kind;
+        handTracked = kind != 2;
+        display.crosshair = kind != 3;
+        assert(!quest_first_person() && !quest_block_fire());
+        g_ecx = PLAYER;
+        __wrap_recomp_game_005937B0();
+        assert(fabsf(tickCamera[8]-.9076734f)<1e-5f);
+        assert(fabsf(tickCamera[9]-.3420201f)<1e-5f);
+        assert(fabsf(tickCamera[10]-.2432103f)<1e-5f);
+        assert(fabsf(tickCamera[13]-2.32f)<1e-5f && tickCamera[14]==-3.f);
+        assert(tickFreeAngle && !MEM8(PLAYER+0x1ed));
+        assert(!memcmp(tickGun,weapon,sizeof weapon));
+        assert(!memcmp(hle_ptr(CAM+0x10),exterior,sizeof exterior));
+        assert(heading()==0 && MEMF(PLAYER+0x420)==0 && MEMF(PLAYER+0x428)==3);
+
+        // Replace just the HUD sight, retaining third-person blood effects.
+        reticleGap = 0;
+        MEM32(flags) = 0x2000020;
+        g_ecx = hud;
+        __wrap_recomp_game_005FB060();
+        assert(drawnFlags==0x2000000 && MEM32(flags)==0x2000020);
+        assert((reticleGap>0)==display.crosshair);
+        XrPosef pointer;
+        assert(reticle_pose(&pointer) && !memcmp(&pointer,&tracked,sizeof pointer));
+    }
+    // No headset override for scripts, the virtual screen or thrown items.
+    for (int i=0; i<3; ++i) {
+        MEM8(PLAYER+0x5d) = i!=0;
+        stereo = i!=1;
+        MEM32(PLAYER+0x1e8) = i==2 ? ITEM_THROWABLE : 1;
+        g_ecx = PLAYER;
+        __wrap_recomp_game_005937B0();
+        XrPosef pointer;
+        assert(!tickFreeAngle && !memcmp(tickCamera,exterior,sizeof exterior));
+        assert(!reticle_pose(&pointer));
+    }
+    MEM32(flags) = MEM32(PLAYER+0x564) = MEM32(PLAYER+0x1e8) = 0;
+    MEM32(PLAYER+0x40c) = 1;
+    MEMF(PLAYER+0x428) = 0;
+    fam_mat_identity(hle_ptr(CAM+0x10));
+    hand = tracked = identity;
+    touch.walk_y = bodyYaw = 0;
+    analog_walk = handTracked = thirdPerson = 0;
+    display.crosshair = 1;
+}
+
 static void scope_camera(void) {
     const uint32_t hud=0x6bf980, flags=hud+0x40a4;
     MEM32(PLAYER+0x1e8)=3;
@@ -1567,6 +1641,7 @@ int main(void) {
     anchor = identity;
     controls_restore(&display,1,-1);
     crosshair_aim();
+    third_person_aim();
     lens_flares();
     newspaper_cuts();
     armory_chair();

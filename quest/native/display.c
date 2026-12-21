@@ -314,7 +314,7 @@ void layout_labels(void) {
             {"Move cursor","Right stick"}, {"Click","Right trigger"},
             {"Pause","Left Menu button"}, {"Skip cutscene","A"},
             {"VR / Flat screen","Click both sticks"},
-            {"Aim in first person","Point right controller"},
+            {"Aim on foot (1st / 3rd)","Right hand / Head"},
             {"Melee in first person","Swing right controller"}
         };
         for (int i=0; i<TK_COUNT; ++i) {

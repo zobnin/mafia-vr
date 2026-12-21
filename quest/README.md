@@ -173,10 +173,18 @@ stay silent on Touch.
 Tap X on the left controller to show or hide the map on foot or in a car.
 Using X with the right stick leaves the map as it was.
 
-In either walking view, face a low obstacle and press A to climb onto it.
-In first person, double-tapping left or right or pressing A while strafing
-keeps Tommy moving sideways without a roll. Third person retains the
-original rolls.
+In first person, press A to jump in the direction of the left stick
+without turning the camera. Centre the stick to jump forward. Standing,
+walking and running jumps all cover about 4 m on level ground, including
+sideways, backwards and diagonally. If Tommy is crouching, stand up first.
+You can move again as soon as he lands. Double-tapping left or right keeps
+Tommy strafing. Third person keeps the original jumps and sideways rolls.
+In both views, takeoff and landing cause no controller vibration.
+
+In either view, face a climbable ledge and press A to climb onto it.
+In first person, Tommy climbs at 1.5 times the original speed. On a
+high ledge you can move again after about 0.9 seconds. The camera rises
+smoothly without following Tommy's initial dip or rocking backwards.
 
 To leave a car, come to a stop and release the accelerator. Press Y on the
 left controller to switch off the engine, then press Y again to get out.
@@ -294,9 +302,11 @@ On foot in stereo, click the right stick to switch between first and third
 person. Hold the click for at least 0.35 seconds to see objectives. The
 walking view starts in first person and is independent of the driving view.
 In both views, flick the right stick up or down once to cycle weapons.
-Return the stick to centre before the next selection. The left stick
-controls direction and speed. In first person, switching or holstering a
-weapon takes effect in the same tick that the game accepts the change.
+Return the stick to centre before the next selection. In first person,
+flicking the stick while a script controls Tommy won't trigger a snap
+turn when you regain control. The left stick controls direction and speed.
+In first person, switching or holstering a weapon takes effect in the
+same tick that the game accepts the change.
 Inventory limits and reload timing stay the same.
 In first person, a nonlethal hit still costs health, but Tommy can keep
 moving and firing through it. A red arc and a soft glow point toward
@@ -306,7 +316,8 @@ ring. First person hides Tommy's blood spray and screen splatter.
 Other characters and the third-person view retain their usual effects.
 Crouching lowers the viewpoint from 1.68 m to 1.03 m over 240 ms.
 The view stays at a fixed distance ahead of Tommy and ignores body sway
-while walking, crouching and handling weapons. The renderer hides the
+while walking, crouching and handling weapons. Jumping and landing
+keep throwables and melee weapons at the controller. The renderer hides the
 entire player model and draws the held item separately at the right
 controller pose, using the scene's depth and lighting. The external
 camera's character fade does not affect the held item in first person.
@@ -323,6 +334,8 @@ B to reload. In stereo, click the right stick to switch views. Aim with
 the right controller in first person or use both axes of the right stick
 in third person. The first-person view faces the tailgate as the truck
 turns. Turning your head lets you look around without moving the gun.
+In first person, you can fire once the camera is attached to the truck
+and the headset is tracking the right controller.
 
 In first person with brass knuckles equipped, a short, quick forward
 motion of the right controller triggers one punch. Turning your wrist or
@@ -524,9 +537,20 @@ Use `roll 25` to check the crosshair against a horizontal edge with
 the headset tilted, then `roll 0` to reset. `walk`, `drive`, `glance`,
 `rear` (both grips) and `duck` hold inputs longer, and
 `tap` presses the right trigger for two frames. On foot, `sidestep` taps
-left twice and presses A during the second strafe. Check for
-`[fps] blocked roll` in first person. Use `duck` to check the `[pov]`
+left twice and presses A during the second strafe. Check for a leftward
+jump in first person and a roll in third person. Use `duck` to check the `[pov]`
 height during both transitions and `stickup` to check `[fps] switched weapon`.
+In first person on level ground compare `a` from a standstill, `runjump`
+with running enabled and `jump X Y` with a specified stick direction.
+Try `jump -1 0` for left, `jump 1 -1` for forward right and `jump 0 1`
+for backwards. Check the stick and velocity in `[launch]` and the heading
+in `[fps]`. Each jump should enter action 11, pose `0x61`, cover about
+4 m without turning and return control on landing. Check for `[jump] muted`
+and no `[haptic]` pulse, then fire to check recoil. Repeat `a` facing a
+ledge. The duration in `[climb]` is the original track length. For a
+1600 ms track, check that `[fps]` leaves action 4 after about 900 ms
+and that holding the stick resumes movement immediately. The camera
+positions in `[jump]` should rise smoothly through the dip in the animation.
 In first person, `hurt 90` previews a hit from the right without changing
 health. Use `hurt -90`, `hurt 0` and `hurt 180` for left, front and rear.
 Use `hurt` without an angle for damage from an unknown source.

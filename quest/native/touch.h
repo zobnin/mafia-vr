@@ -13,6 +13,7 @@ typedef struct {
     int click, switching, view_held;
     Uint32 click_at, view_at;
     float steer, gas, brake, walk_x, walk_y;
+    float jump_x, jump_y;
 } TouchState;
 
 static inline int touch_playing(enum TouchMode mode) {
@@ -166,6 +167,10 @@ static inline void touch_analog(TouchState *s, const float *axis, float dt) {
     } else if (s->mode == TOUCH_FOOT) {
         float length = hypotf(x,y);
         float scale = length > .12f ? touch_range(length, .12f)/length : 0;
+        // Use the direction at takeoff, independent of the walking filter.
+        // Neutral launches forward, including just after a strafe.
+        s->jump_x = scale ? x/length : 0;
+        s->jump_y = scale ? y/length : -1;
         s->walk_x = touch_smooth(s->walk_x, x*scale, dt, .035f);
         s->walk_y = touch_smooth(s->walk_y, y*scale, dt, .035f);
     }

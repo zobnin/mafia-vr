@@ -12,8 +12,11 @@ static inline int swing_item(int kind) {
     return kind==ITEM_BLADE || kind==ITEM_BAT;
 }
 
-static inline enum SwingPhase swing_phase(uint32_t action, int32_t upperBody) {
-    if (action==ACTION_SWING) return SWING_RECOVERY;
+static inline enum SwingPhase swing_phase(uint32_t action, unsigned clip, int32_t upperBody) {
+    // Action 5 also plays the landing pose. Only melee clips
+    // (0x583b1c..0x583e7f) accept a follow-up or move the held item.
+    if (action==ACTION_SWING)
+        return clip>=0xa9 && clip<=0xc3 ? SWING_RECOVERY : SWING_BLOCKED;
     if (action!=1 && action!=2 && action!=9) return SWING_BLOCKED;
     // Walking attacks play on the upper body without changing action.
     return upperBody>=0 ? SWING_RECOVERY : SWING_READY;

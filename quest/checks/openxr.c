@@ -11,15 +11,22 @@ void *SDL_AndroidGetActivity(void);
 
 static uint8_t guest[0x700000];
 ptrdiff_t g_mem_base;
-uint32_t g_ecx, g_esi, g_esp;
+uint32_t g_eax, g_ecx, g_esi, g_esp;
 enum { MISSION = 0x1000, GAME = 0x2000, PLAYER = 0x6000, CAM = 0x8000, MODEL = 0xa000 };
 
 static unsigned jumps, changes, doubleTap;
+static unsigned jumpPose, jumpSelector, starts;
+static unsigned motionMs, modelMs;
 static int switchItem;
 static uint8_t hitFlag;
 static float healthLoss;
 static unsigned sprays;
 void __real_recomp_game_00412140(void) { sprays++; g_esp += 0x18; }
+void __real_recomp_game_00444D20(void) { starts++; g_esp += 8; }
+void __real_recomp_game_0040F1B0(void) {
+    motionMs += MEM32(g_esp + 4);
+    g_esp += 8;
+}
 void __real_recomp_game_005762A0(void) {
     hitFlag = MEM8(g_ecx + 0x720);
     MEMF(g_ecx + 0x644) -= healthLoss;
@@ -27,7 +34,17 @@ void __real_recomp_game_005762A0(void) {
     g_ecx = 0;
     g_esp += 0x24;
 }
-void __real_recomp_game_00586190(void) { jumps++; g_esp += 4; }
+void __real_recomp_game_00586190(void) {
+    jumps++;
+    jumpSelector = MEM32(g_ecx + 0x70) & 0x1ff;
+    if (jumpPose) {
+        MEM32(g_ecx + 0x70) = jumpPose;
+        MEM32(g_ecx + 0x40c) = jumpPose == 0x61 ? 11 : 4;
+        if (jumpPose == 0x61) MEMF(g_ecx + 0x424) = 6.f;
+        g_ecx = 0;
+    }
+    g_esp += 4;
+}
 void __real_recomp_game_005937B0(void) {
     doubleTap = MEM32(g_ecx + 0xae4);
     if (switchItem) {
@@ -64,7 +81,14 @@ static void touch_profile(void) {
 }
 
 uint32_t hle_call_guest(uint32_t addr, int n, const uint32_t *args) {
-    if (addr == 0x57ec20) {
+    if (addr == 0x10123450) {
+        assert(n == 2 && args[0] == MODEL && args[1]);
+        modelMs += args[1];
+    } else if (addr == 0x40e890) {
+        assert(g_ecx == PLAYER + 0xbc && n == 2);
+        MEM32(args[0]) = 0;
+        MEM32(args[1]) = jumpPose == 0x68 ? 1000 : 1600;
+    } else if (addr == 0x57ec20) {
         assert(g_ecx == PLAYER && n == 0 && MEM8(PLAYER + 0x230));
         changes++;
         MEM8(PLAYER + 0x230) = MEM8(PLAYER + 0x1e5) = 0;
@@ -594,6 +618,19 @@ static void blood_effects(void) {
     MEM32(flags) = 0;
 }
 
+static void truck_seat(int occupied) {
+    const uint32_t truck = 0x14000;
+    MEM32(PLAYER + 0x98) = occupied ? 0x15000 : 0;
+    MEM32(PLAYER + 0xac) = occupied ? UINT32_MAX : 0;
+    MEM32(GAME + 0x5c) = occupied ? 23 : WALK_VIEW;
+    MEM32(GAME + 0x4c) = MEM32(CAM + 0x120) = occupied ? truck : 0;
+    MEM32(truck + 0xac) = 0x21;
+    fam_mat_identity(hle_ptr(truck + 0x10));
+    mode = player_controls(MEM32(PLAYER + 0x98), MEM32(PLAYER + 0xac),
+                           MEM32(GAME + 0x5c), MEM32(GAME + 0x58));
+    assert(mode == (occupied ? TOUCH_GUNNER : TOUCH_FOOT));
+}
+
 static void hit_reactions(void) {
     tracked = identity;
     MEM32(PLAYER + 0x40c) = 2;
@@ -657,10 +694,10 @@ static void hit_reactions(void) {
     mode = TOUCH_CAR;
     hit(PLAYER, 0);
     assert(!damage.peak);
-    mode = TOUCH_GUNNER;
+    truck_seat(1);
     healthLoss = 0;
     hit(PLAYER, 1);
-    mode = TOUCH_FOOT;
+    truck_seat(0);
 }
 
 static void jump(uint32_t actor, uint32_t pose, int allowed) {
@@ -672,11 +709,263 @@ static void jump(uint32_t actor, uint32_t pose, int allowed) {
     assert(jumps == allowed && g_esp == 0x4004);
 }
 
+static void jump_launch(void) {
+    MEMF(0x6234b0) = 5.f;
+    MEMF(PLAYER + 0x65c) = .8f;
+    MEMF(PLAYER + 0x30) = -.6f;
+    MEMF(PLAYER + 0x38) = .8f;
+    jumpPose = 0x61;
+    float axes[SDL_CONTROLLER_AXIS_MAX] = {0};
+    touch_analog(&touch, axes, .014f);
+    for (unsigned idle=1; idle<=4; ++idle) {
+        jump(PLAYER, idle | 0x4000, 1);
+        assert(jumpSelector == 5 && MEM32(PLAYER + 0x70) == 0x61);
+        assert(MEMF(PLAYER + 0x420) == -2.4f && MEMF(PLAYER + 0x424) == 6.f);
+        assert(MEMF(PLAYER + 0x428) == 3.2f && !climbView.model);
+    }
+    // All eight directions share the same range. Reversing the stick
+    // on the launch frame must not use the previous walking direction.
+    for (unsigned pose=5; pose<=0x14; ++pose) {
+        if (pose == 0xa) continue;
+        for (int x=-1; x<=1; ++x) for (int y=-1; y<=1; ++y) {
+            if (!x && !y) continue;
+            axes[0] = x*.5f;
+            axes[1] = y*.5f;
+            touch_analog(&touch, axes, .014f);
+            jump(PLAYER, pose | 0x4000, 1);
+            assert(jumpSelector == 5);
+            float vx = MEMF(PLAYER + 0x420), vz = MEMF(PLAYER + 0x428);
+            assert(fabsf(hypotf(vx,vz) - 4) < .0001f && MEMF(PLAYER + 0x424) == 6);
+            assert(fabsf(vx - 4*(.8f*x+.6f*y)/hypotf(x,y)) < .0001f);
+            assert(fabsf(vz - 4*(.6f*x-.8f*y)/hypotf(x,y)) < .0001f);
+            assert(MEMF(PLAYER + 0x30) == -.6f && MEMF(PLAYER + 0x38) == .8f);
+        }
+    }
+    axes[0] = .08f;
+    axes[1] = 0;
+    touch_analog(&touch, axes, .014f);
+    jump(PLAYER, 0xd, 1);
+    assert(MEMF(PLAYER + 0x420) == -2.4f && MEMF(PLAYER + 0x428) == 3.2f);
+    MEMF(PLAYER + 0x420) = 1.f;
+    jumpPose = 0;
+    MEM32(PLAYER + 0x40c) = 1;
+    jump(PLAYER, 0x4001, 1); // Rejected by the game.
+    assert(jumpSelector == 5 && MEM32(PLAYER + 0x70) == 0x4001);
+    assert(MEMF(PLAYER + 0x420) == 1.f);
+    MEM8(PLAYER + 0x1e4) = 1;
+    jump(PLAYER, 1, 0);
+    jump(PLAYER, 0xd, 0);
+    MEM8(PLAYER + 0x1e4) = 0;
+    thirdPerson = 1;
+    jump(PLAYER, 1, 1);
+    assert(jumpSelector == 1);
+    thirdPerson = 0;
+    MEMF(PLAYER + 0x30) = 0;
+    MEMF(PLAYER + 0x38) = 1;
+    memset(hle_ptr(PLAYER + 0x420), 0, 3*sizeof(float));
+}
+
+static void start_effect(uint32_t effect, int allowed) {
+    g_ecx = 0x647b28;
+    g_esp = 0x4000;
+    g_eax = starts = 0;
+    MEM32(g_esp + 4) = effect;
+    __wrap_recomp_game_00444D20();
+    assert(starts == allowed && g_esp == 0x4008 && (allowed || g_eax == 1));
+}
+
+static void jump_feedback(void) {
+    MEM32(0x647408) = 1;
+    MEM32(0x647400) = 3;
+    g_esi = PLAYER;
+    MEM32(PLAYER + 0x74) = 0x405f;
+    start_effect(1, 0);
+    MEM32(PLAYER + 0x74) = 0x61;
+    start_effect(1, 0);
+    start_effect(0, 1); // Recoil.
+    start_effect(2, 1); // Damage.
+    MEM32(PLAYER + 0x74) = 0x63;
+    start_effect(1, 1); // Third-person roll shares the jump effect.
+    MEM32(PLAYER + 0x74) = 0x67;
+    MEM8(PLAYER + 0x41c) = 1;
+    start_effect(3, 0);
+    MEM8(PLAYER + 0x41c) = 0;
+    start_effect(3, 1); // Ordinary fall.
+    MEM32(PLAYER + 0x74) = 0;
+}
+
+static void motion_step(uint32_t player, unsigned ms) {
+    g_ecx = player + 0xbc;
+    g_esp = 0x4000;
+    MEM32(g_esp + 4) = ms;
+    __wrap_recomp_game_0040F1B0();
+    assert(g_esp == 0x4008);
+    modelMs += ms; // Normal model tick at 0x5732f7.
+}
+
+static void climb_timing(void) {
+    jumpPose = 0x69;
+    MEMF(PLAYER + 0x8c) = 1;
+    jump(PLAYER, 1, 1);
+    motionMs = modelMs = 0;
+    motion_step(0xc000, 13); // Another actor.
+    MEM8(PLAYER + 0xada) = 1;
+    motion_step(PLAYER, 13);
+    MEM8(PLAYER + 0xada) = 0;
+    thirdPerson = 1;
+    motion_step(PLAYER, 13);
+    thirdPerson = 0;
+    MEM32(PLAYER + 0x70) = 0xa3; // A throw also uses action 4.
+    motion_step(PLAYER, 13);
+    assert(motionMs == 52 && modelMs == 52 && !climbView.ticks);
+    MEM32(PLAYER + 0x70) = jumpPose;
+    motion_step(PLAYER, 13);
+    motion_step(PLAYER, 0);
+    motion_step(PLAYER, 15);
+    assert(motionMs == 94 && modelMs == 94 && climbView.ticks == 28);
+    climbView = (ClimbView){0};
+}
+
+static void jump_camera(void) {
+    tracked = identity;
+    float base[16], actor[16];
+    uint32_t original = MEM32(MODEL);
+    MEM32(MODEL) = 0x18000;
+    MEM32(0x18000 + 0x14) = 0x10123450;
+    climb_timing();
+    for (jumpPose = 0x68; jumpPose <= 0x69; ++jumpPose) {
+        uint32_t duration = jumpPose == 0x68 ? 1000 : 1600;
+        float height = jumpPose == 0x68 ? .6f : 1.2f;
+        MEMF(PLAYER + 0x8c) = jumpPose == 0x68 ? 1.f : 1.2f;
+        MEM32(GAME + 0x2b0c) = 100;
+        jump(PLAYER, 1, 1);
+        assert(climbView.model == MODEL && climbView.duration == duration);
+        assert(!MEMF(PLAYER + 0x420) && !MEMF(PLAYER + 0x428));
+        float lastHeight = 1.68f, lastTravel = 0;
+        motionMs = modelMs = 0;
+        unsigned release = jumpPose == 0x68 ? 500 : 900;
+        for (unsigned t=0; t<=duration+500; t+=10) {
+            if (t) motion_step(PLAYER, 10);
+            assert(motionMs == modelMs);
+            assert(motionMs == t + (t < release ? t : release)/2);
+            // The native track dips, heaves up and rocks backwards.
+            float f = fminf(1.f, motionMs/(float)duration);
+            float x = f<1 ? .12f*sinf(f*10) : 0;
+            float y = f<.2f ? -.1f : f<.45f ? height*.55f : height*f;
+            float z = f<.7f ? .7f*f : .7f*f - .16f*(1-f);
+            MEMF(MODEL + 0x40) = x;
+            MEMF(MODEL + 0x44) = y;
+            MEMF(MODEL + 0x48) = z;
+            MEM32(GAME + 0x2b0c) = 100+t;
+            if (motionMs == duration-250) MEM32(PLAYER + 0x70) = MEM32(PLAYER + 0x40c) = 1;
+            float aim[16];
+            fam_mat_identity(aim);
+            fam_mat_identity(base);
+            assert(player_pov(CAM, aim, actor, 0) == MODEL);
+            assert(player_pov(CAM, base, actor, 1) == MODEL);
+            assert(!memcmp(aim, base, sizeof base));
+            assert(actor[12] == x && actor[13] == y && actor[14] == z);
+            assert(fabsf(base[12]) < .0001f);
+            assert(base[14] >= lastTravel - .00001f);
+            assert(base[13] >= lastHeight - .00001f && base[13]-lastHeight < .018f);
+            // At 1.5x the eyes reach half height a third of the way
+            // through the original duration, within one simulation step.
+            if (t <= duration/3 && t+10 > duration/3)
+                assert(fabsf(base[13]-1.68f-height*.5f) < .01f);
+            lastHeight = base[13];
+            lastTravel = base[14];
+        }
+        assert(!climbView.model && fabsf(base[13] - 1.68f - height) < .0001f);
+        assert(fabsf(base[14] - .82f) < .0001f);
+        MEMF(MODEL + 0x44) = MEMF(MODEL + 0x48) = 0;
+    }
+    MEM32(MODEL) = original;
+    // A short sidestep during the blend to idle releases the correction.
+    const float start[3] = {0}, forward[3] = {1,0,0}, offset[3] = {0,0,.1f};
+    ClimbView v = climb_start(MODEL, 0, 0x68, start, forward, .6f, 1000);
+    float previous = 0;
+    for (unsigned ms=20; ms<=440; ms+=20) {
+        memcpy(base+12, offset, sizeof offset);
+        climb_view(&v, MODEL, ms, 1, ms==160 ? 2 : 1, offset, base);
+        assert(base[14] >= previous && base[14] - previous < .03f);
+        previous = base[14];
+    }
+    assert(!v.model && previous == .1f);
+    jumpPose = 0x5f;
+    thirdPerson = 1;
+    jump(PLAYER, 1, 1);
+    thirdPerson = 0;
+    jump(0xc000, 1, 1);
+    assert(!climbView.model);
+    jumpPose = 0x61;
+    jump(PLAYER, 5, 1);
+    assert(!climbView.model); // Running jumps already follow the physics.
+    jumpPose = 0;
+    MEM32(PLAYER + 0x70) = 0x67;
+    MEM32(PLAYER + 0x40c) = 5;
+    MEM32(PLAYER + 0x44c) = 750;
+    step(0);
+    assert(MEM32(PLAYER + 0x44c) == 750); // Ordinary fall.
+    MEM8(PLAYER + 0x41c) = 1;
+    thirdPerson = 1;
+    step(0);
+    assert(MEM32(PLAYER + 0x44c) == 750);
+    thirdPerson = 0;
+    step(0);
+    assert(!MEM32(PLAYER + 0x44c));
+    MEM8(PLAYER + 0x41c) = 0;
+    MEM32(PLAYER + 0x40c) = MEM32(PLAYER + 0x70) = 1;
+}
+
+static void jump_items(void) {
+    const uint32_t root = 0xd000;
+    float world[16], pose[16];
+    fam_mat_identity(world);
+    MEM32(root + 0xac) = 0x21;
+    memcpy(hle_ptr(root + 0x10), world, sizeof world);
+    for (int melee = 0; melee < 2; ++melee) {
+        MEM32(PLAYER + 0x1e8) = melee ? ITEM_BAT : ITEM_THROWABLE;
+        MEM32(PLAYER + 0x40c) = melee ? 5 : 4;
+        MEM32(PLAYER + 0x70) = melee ? 0x67 : 0x5f;
+        memcpy(pose, world, sizeof pose);
+        for (int i=0; i<2; ++i) {
+            MEM32(GAME + 0x2b0c) += 80;
+            animate_item(PLAYER, root, world, world, pose);
+            assert(!memcmp(pose, world, sizeof pose));
+        }
+        MEM32(PLAYER + 0x70) = melee ? 0xac : 0xa3;
+        MEM32(GAME + 0x2b0c) += 80;
+        animate_item(PLAYER, root, world, world, pose);
+        assert(memcmp(pose, world, sizeof pose));
+    }
+    // A gesture during landing must not queue a follow-up attack.
+    MEM32(PLAYER + 0x70) = 0x4067;
+    MEM32(PLAYER + 0x234) = UINT32_MAX;
+    handTracked = 1;
+    hand = identity;
+    float trigger = 0;
+    const float stroke[] = {0,0,.06f,.13f};
+    for (unsigned i=0; i<SDL_arraysize(stroke); ++i) {
+        hand.position.x = stroke[i];
+        swing_control(1, &trigger, .014f);
+    }
+    assert(!swing.pending && !trigger);
+    MEM32(PLAYER + 0x40c) = 1;
+    MEM32(PLAYER + 0x70) = 1;
+    swing_control(1, &trigger, .014f);
+    assert(!trigger);
+    swing = (Swing){0};
+    handTracked = 0;
+    MEM32(PLAYER + 0x1e8) = MEM32(PLAYER + 0x70) = 0;
+}
+
 static void foot_actions(void) {
     tracked = identity;
     for (unsigned pose = 0xb; pose <= 0xe; pose++) {
-        jump(PLAYER, pose, 0);
-        jump(PLAYER, pose | 0x4000, 0);
+        jump(PLAYER, pose, 1);
+        assert(jumpSelector == 5);
+        jump(PLAYER, pose | 0x4000, 1);
+        assert(jumpSelector == 5);
     }
     jump(PLAYER, 1, 1);
     jump(PLAYER, 5, 1);
@@ -687,6 +976,7 @@ static void foot_actions(void) {
     switchItem = 1;
     thirdPerson = 1;
     jump(PLAYER, 0xb, 1);
+    assert(jumpSelector == 0xb);
     step(0);
     assert(doubleTap == 2 && !changes);
     thirdPerson = 0;
@@ -821,6 +1111,35 @@ static void apartment_camera(void) {
     step(0);
 }
 
+static void scripted_turns(void) {
+    tracked = identity;
+    display.snap_degrees = 45;
+    // A script can release control before the next player tick.
+    MEM8(PLAYER + 0xada) = 1;
+    rightStick.x = 1;
+    input();
+    assert(quest_first_person() && !pendingTurn);
+    MEM8(PLAYER + 0xada) = 0;
+    step(0); // Still held.
+    rightStick.x = 0;
+    step(0);
+    assert(fabsf(heading()) < .001f);
+
+    // Conversely, the script can take control after input was sampled.
+    rightStick.x = 1;
+    input();
+    assert(pendingTurn == 45);
+    MEM8(PLAYER + 0xada) = 1;
+    g_ecx = PLAYER;
+    __wrap_recomp_game_005937B0();
+    assert(!pendingTurn);
+    rightStick.x = 0;
+    step(0);
+    MEM8(PLAYER + 0xada) = 0;
+    step(0);
+    assert(fabsf(heading()) < .001f);
+}
+
 static void stick_turns(void) {
     // A flick gets exactly one step, even when held across frames.
     for (int i = 0; i < TURN_COUNT; ++i) {
@@ -897,11 +1216,7 @@ static void stick_turns(void) {
     controls_restore(&display,1,-1);
 }
 
-static void check_fire(XrSpaceLocationFlags flags, int allowed) {
-    aimFlags = flags;
-    step(0);
-    XrPosef pose;
-    assert(right_pose(&pose) == allowed);
+static void trigger_state(int allowed) {
     // Inject a trigger press into the game's controls table. Both the
     // held value and the leading edge must follow tracking availability.
     g_ecx = 0x647c30;
@@ -912,10 +1227,52 @@ static void check_fire(XrSpaceLocationFlags flags, int allowed) {
     MEM32(g_ecx + 0xc8) = held + NUM * 4;
     MEM32(g_ecx + 0xd4) = pressed;
     MEM32(g_ecx + 0xd8) = pressed + NUM * 4;
-    const int fire = (C_FIRE + SECOND) * 4;
-    MEMF(held + fire) = MEMF(pressed + fire) = 1;
+    for (int i=C_FIRE; i<=C_FIRE+SECOND; ++i)
+        MEMF(held + i*4) = MEMF(pressed + i*4) = 1;
     __wrap_recomp_game_004F0620();
-    assert(MEMF(held + fire) == allowed && MEMF(pressed + fire) == allowed);
+    for (int i=C_FIRE; i<=C_FIRE+SECOND; ++i)
+        assert(MEMF(held + i*4) == allowed && MEMF(pressed + i*4) == allowed);
+}
+
+static void check_fire(XrSpaceLocationFlags flags, int allowed) {
+    aimFlags = flags;
+    step(0);
+    XrPosef pose;
+    assert(right_pose(&pose) == allowed);
+    trigger_state(allowed);
+}
+
+static void gunner_camera(void) {
+    truck_seat(1);
+    MEM32(PLAYER + 0x1e8) = 3;
+    uint32_t parent = MEM32(GAME + 0x4c);
+    float base[16], actor[16];
+    fam_mat_identity(base);
+    handTracked = 1;
+    for (int pass=0; pass<2; ++pass) {
+        // Mode 23 can precede attachment, or reference a different truck.
+        MEM32(CAM + 0x120) = pass ? parent + 0x400 : 0;
+        assert(!quest_character_view() && !quest_first_person());
+        assert(!player_pov(CAM, base, actor, 0) && !player_pov(CAM, base, actor, 1));
+        trigger_state(0);
+        MEM32(CAM + 0x120) = parent;
+        assert(quest_character_view() && quest_first_person());
+        assert(player_pov(CAM, base, actor, 0) == MODEL && base[10] == -1);
+        assert(player_pov(CAM, base, actor, 1) == MODEL && base[10] == -1);
+        trigger_state(1);
+    }
+    MEM32(PLAYER + 0x68) = 0;
+    assert(!quest_first_person() && !player_pov(CAM, base, actor, 1));
+    trigger_state(0);
+    MEM32(PLAYER + 0x68) = MODEL;
+    handTracked = 0;
+    trigger_state(0);
+    thirdPerson = 1;
+    assert(quest_character_view() && !quest_first_person());
+    trigger_state(1); // Original stick aim.
+    thirdPerson = 0;
+    MEM32(PLAYER + 0x1e8) = 0;
+    truck_seat(0);
 }
 
 static void hand_tracking(void) {
@@ -1006,10 +1363,16 @@ int main(void) {
     checkpoint_fade();
     blood_effects();
     hit_reactions();
+    jump_launch();
+    jump_feedback();
+    jump_camera();
+    jump_items();
     foot_actions();
     camera_switch();
     apartment_camera();
+    scripted_turns();
     stick_turns();
+    gunner_camera();
     hand_tracking();
     focus_loss();
     touch_haptics();

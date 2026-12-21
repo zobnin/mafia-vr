@@ -451,8 +451,8 @@ static void swing_series_tests(int hz, int kind) {
             p.position.x=-.24f*(n%2 ? 1-reach : reach);
         }
         int busy=(n>0 && u<.16f) || u>=.30f;
-        enum SwingPhase phase=busy ? (n%2 ? swing_phase(2,50) : swing_phase(ACTION_SWING,-1))
-                                  : swing_phase(2,-1);
+        enum SwingPhase phase=busy ? (n%2 ? swing_phase(2,5,50) : swing_phase(ACTION_SWING,0xac,-1))
+                                  : swing_phase(2,5,-1);
         int press=swing_input(&s,kind,&p,center.orientation,dt,phase,0);
         if (press && !down) {
             assert(!busy && n==events && (n==0 || u<.16f+dt));
@@ -663,10 +663,11 @@ static void motion_tests(void) {
     melee_pose_tests(ITEM_KNUCKLES);
     melee_pose_tests(ITEM_BLADE);
     melee_pose_tests(ITEM_BAT);
-    assert(swing_phase(ACTION_THROW,10)==SWING_BLOCKED);
-    assert(swing_phase(ACTION_SWING,-1)==SWING_RECOVERY);
-    assert(swing_phase(2,0)==SWING_RECOVERY);
-    assert(swing_phase(9,-1)==SWING_READY);
+    assert(swing_phase(ACTION_THROW,0xa3,10)==SWING_BLOCKED);
+    assert(swing_phase(ACTION_SWING,0xac,-1)==SWING_RECOVERY);
+    assert(swing_phase(ACTION_SWING,0x67,-1)==SWING_BLOCKED);
+    assert(swing_phase(2,5,0)==SWING_RECOVERY);
+    assert(swing_phase(9,1,-1)==SWING_READY);
     // At 72 Hz one slow frame must not split an otherwise short
     // gesture into two displacements too small to recognise.
     const float travel[]={0,0,.056f,.112f,.114f,.164f,.235f};

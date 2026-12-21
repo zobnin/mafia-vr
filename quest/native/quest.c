@@ -44,6 +44,8 @@ static XrPosef hand;
 static int handTracked, handTest;
 static Swing swing;
 static void swing_control(int walking, float *trigger, float dt);
+static uint32_t active_character(void);
+static int player_in_control(uint32_t player);
 static float testYaw, testPitch, testReach, testSide;
 static XrPosef seriesOrigin;
 static XrPosef tracking_origin(void);
@@ -66,6 +68,7 @@ QuestAxes quest_axes(void) {
 }
 static DoorView door;
 static CrouchView crouch;
+static ClimbView climbView;
 static Dashboard dash;
 static FadeSkip skip;
 static int frameFade;
@@ -251,6 +254,11 @@ static void test_input(int *buttons, float *axis) {
                     until = tick + 72;
                 if (!strcmp(key, "snap")) until = tick + 60;
                 if (!strcmp(key, "sidestep")) until = tick + 40;
+                if (!strcmp(key, "runjump")) until = tick + 96;
+                if (!strcmp(key, "jump")) {
+                    analog[0] = analog[1] = 0;
+                    if (fscanf(f, "%f%f", analog, analog+1) == 2) until = tick + 28;
+                }
                 if (!strcmp(key, "series")) {
                     seriesStart = frame.predictedDisplayTime;
                     // Keep the simulated displacement independent of head
@@ -311,6 +319,15 @@ static void test_input(int *buttons, float *axis) {
         if (t >= 30) buttons[SDL_CONTROLLER_BUTTON_A] = 1;
     }
     if (!strcmp(key, "walk")) axis[1] = -1;
+    if (!strcmp(key, "runjump")) {
+        axis[1] = -1;
+        if (until-tick <= 72 && until-tick > 62) buttons[SDL_CONTROLLER_BUTTON_A] = 1;
+    }
+    if (!strcmp(key, "jump")) {
+        axis[0] = analog[0];
+        axis[1] = analog[1];
+        if (until-tick <= 10) buttons[SDL_CONTROLLER_BUTTON_A] = 1;
+    }
     if (!strcmp(key, "duck")) buttons[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER] = 1;
     if (!strcmp(key, "drive")) axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT] = 1;
     if (!strcmp(key, "glance")) buttons[SDL_CONTROLLER_BUTTON_LEFTSHOULDER] = 1;
@@ -462,7 +479,7 @@ static void sample_input(int *b, float *axis) {
     if (test && queued != skip.pending)
         fprintf(stderr, "[skip] %s mode %d fade %d\n", skip.pending ? "queued" : "cleared", touch.mode, frameFade);
     frameFade = 0;
-    int character = quest_character_view() && !display.flat && frame.shouldRender;
+    uint32_t character = !display.flat && frame.shouldRender ? active_character() : 0;
     float rightY = axis[SDL_CONTROLLER_AXIS_RIGHTY]; // Before weapon selection consumes Y.
     enum TouchClick click = touch_clicks(&touch, b, axis, now, character);
     touch_modifier(&touch, b, axis, now, character);
@@ -481,15 +498,19 @@ static void sample_input(int *b, float *axis) {
     float dt = last ? (frame.predictedDisplayTime-last)*1.e-9f : frame.predictedDisplayPeriod*1.e-9f;
     last = frame.predictedDisplayTime;
     int walking = character && touch.mode == TOUCH_FOOT && !display.flat && !thirdPerson;
-    swing_control(walking, &axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT], dt);
+    int controlled = walking && player_in_control(character);
+    swing_control(controlled, &axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT], dt);
     dt = fmaxf(.001f, fminf(dt, .05f));
     if (walking && !display.snap_degrees) {
         pendingTurn = touch_smooth_turn(axis[SDL_CONTROLLER_AXIS_RIGHTX], rightY, dt);
         axis[SDL_CONTROLLER_AXIS_RIGHTX] = 0;
     } else {
         int turn = touch_snap(&touch, axis, walking);
-        if (!walking || turn) pendingTurn = turn * display.snap_degrees;
+        if (turn) pendingTurn = turn * display.snap_degrees;
     }
+    // Consume a flick even while scripted, so holding the stick through
+    // the handoff cannot turn Tommy when the script releases him.
+    if (!controlled) pendingTurn = 0;
     touch_analog(&touch, axis, dt);
 }
 
@@ -883,6 +904,7 @@ static int begin(int movie) {
     if (mode != TOUCH_FOOT || !quest_first_person()) {
         pendingTurn = 0;
         crouch = (CrouchView){0};
+        climbView = (ClimbView){0};
     }
     if (previous != stereo) fprintf(stderr, "[xr] %s\n", stereo ? "stereo" : "panel");
     return 1;
@@ -1212,19 +1234,31 @@ static int apartment_animation(uint32_t player) {
 
 // Resolve the current model each frame. Mission changes and entering a
 // vehicle can replace both the model and its parent.
+static uint32_t camera_player(uint32_t game, enum TouchMode mode) {
+    if (!game) return 0;
+    uint32_t camera = MEM32(game + 0x50);
+    uint32_t player = MEM32(game + 0xe4);
+    if (!camera || !player || MEM32(game + 0x54) != player || !MEM32(player + 0x68)) return 0;
+    // Mode 23 alone does not guarantee the camera is attached to the
+    // current truck. Input, aiming and rendering must agree on this frame.
+    if (mode == TOUCH_GUNNER) {
+        uint32_t parent = MEM32(game + 0x4c);
+        if (!parent || MEM32(camera + 0x120) != parent) return 0;
+    }
+    return player;
+}
+
 static uint32_t player_pov(uint32_t camera, float base[16], float actor[16], int rendering) {
     uint32_t game = player_game();
     if (!game || MEM32(game + 0x50) != camera || fam_cutscene_playing()) return 0;
-    uint32_t player = MEM32(game + 0xe4);
-    if (!player || MEM32(game + 0x54) != player) return 0;
+    enum TouchMode mode = fam_touch_mode();
+    uint32_t player = camera_player(game, mode);
+    if (!player) return 0;
     uint32_t model = MEM32(player + 0x68), car = MEM32(player + 0x98);
     uint32_t attached = MEM32(game + 0x58);
-    if (!model) return 0;
-    if (fam_touch_mode() == TOUCH_GUNNER) {
-        uint32_t parent = MEM32(game + 0x4c);
-        if (!parent || MEM32(camera + 0x120) != parent) return 0;
+    if (mode == TOUCH_GUNNER) {
         float truck[16];
-        frame_matrix(parent, truck);
+        frame_matrix(MEM32(game + 0x4c), truck);
         gunner_view(base, truck, thirdPerson);
         if (thirdPerson) return 0;
         frame_matrix(model, actor);
@@ -1263,12 +1297,18 @@ static uint32_t player_pov(uint32_t camera, float base[16], float actor[16], int
         seated_view(base, vehicle, actor, hips, fam_car_glance());
     } else {
         // 0x57f980 commits the stance after checking overhead clearance.
-        float height = walking_height(&crouch, model, MEM32(game + 0x2b0c), MEM8(player + 0x1e4));
+        uint32_t now = MEM32(game + 0x2b0c);
+        float height = walking_height(&crouch, model, now, MEM8(player + 0x1e4));
         float direction[3];
         memcpy(direction, hle_ptr(player + 0x30), sizeof direction);
         base[9] = 0; // Head pitch is entirely physical, including during recoil.
         face_player(base, direction);
         walking_view(base, actor, height, bodyYaw);
+        climb_view(&climbView, model, now, animation & 0x1ff, MEM32(player + 0x40c), actor+12, base);
+        if (test && rendering && (climbView.model || MEM32(player+0x40c) == 11 ||
+                                  (animation & 0x1ff) == 0x66 || (animation & 0x1ff) == 0x67))
+            fprintf(stderr,"[jump] %u pose %#x root %.4f %.4f %.4f view %.4f %.4f %.4f\n",
+                    now, animation, actor[12], actor[13], actor[14], base[12], base[13], base[14]);
     }
     if (test) {
         static unsigned count;
@@ -1326,9 +1366,8 @@ static uint32_t camera_character(void) {
     enum TouchMode mode = fam_touch_mode();
     if (mode != TOUCH_FOOT && mode != TOUCH_GUNNER) return 0;
     uint32_t game = player_game();
-    uint32_t player = game ? MEM32(game + 0xe4) : 0;
-    if (!player || MEM32(game + 0x54) != player) return 0;
-    if (mode == TOUCH_GUNNER) return player;
+    uint32_t player = camera_player(game, mode);
+    if (!player || mode == TOUCH_GUNNER) return player;
     // Input and the player tick can run before the first exterior draw.
     if (MEM32(game + 0x5c) != WALK_VIEW || MEM32(game + 0x58) ||
         vehicle_transition(MEM32(player + 0x70))) return 0;
@@ -1341,9 +1380,17 @@ static XrPosef view_origin(void) {
     return camera_character() ? yaw_origin(tracking_origin(), -bodyYaw) : tracking_origin();
 }
 
-int quest_character_view(void) {
+static uint32_t active_character(void) {
     uint32_t player = camera_character();
-    return player && !apartment_animation(player);
+    return player && !apartment_animation(player) ? player : 0;
+}
+
+static int player_in_control(uint32_t player) {
+    return !MEM8(player + 0xada) && MEM8(player + 0x5d) && !MEM32(player + 0x9c);
+}
+
+int quest_character_view(void) {
+    return active_character() != 0;
 }
 
 int quest_first_person(void) {
@@ -1358,7 +1405,7 @@ static void swing_control(int walking, float *trigger, float dt) {
         return;
     }
     uint32_t kind = MEM32(player+0x1e8), action = MEM32(player+0x40c);
-    enum SwingPhase phase = swing_phase(action,MEM32(player+0x234));
+    enum SwingPhase phase = swing_phase(action,MEM32(player+0x70) & 0x1ff,MEM32(player+0x234));
     int valid = right_pose(&pose);
     int previous = swing.pulse>0;
     int button = *trigger*32767.f>FAM_TRIGGER_ON;
@@ -1375,8 +1422,12 @@ static int equipped(uint32_t player) {
 }
 
 int quest_block_fire(void) {
+    if (!stereo || thirdPerson) return 0;
+    uint32_t player = active_character();
+    // Don't fire down the stock camera ray while waiting for the truck.
+    if (!player) return fam_touch_mode() == TOUCH_GUNNER;
     XrPosef pose;
-    return quest_first_person() && equipped(MEM32(player_game()+0xe4)) && !right_pose(&pose);
+    return equipped(player) && !right_pose(&pose);
 }
 
 // Game 1.2 draws the cinema bars at 0x5fb505, the player's blood
@@ -1754,7 +1805,12 @@ static void animate_item(uint32_t player, uint32_t root, const float actor[16],
     // Different melee weapons can reuse both the model root and class.
     uint16_t item = MEM16(player+0x4a0);
     int melee = swing_item(kind) || kind==ITEM_KNUCKLES;
-    if (!melee && kind!=ITEM_THROWABLE) {
+    // Action 4 includes jumps and climbs. Only 0xa3 is a throw (0x583a5c).
+    unsigned clip = MEM32(player+0x70) & 0x1ff;
+    enum SwingPhase phase = swing_phase(action,clip,MEM32(player+0x234));
+    if ((!melee && kind!=ITEM_THROWABLE) ||
+        (action==ACTION_THROW && clip!=0xa3) ||
+        (action==ACTION_SWING && phase==SWING_BLOCKED)) {
         weight = ready = 0;
         return;
     }
@@ -1777,7 +1833,7 @@ static void animate_item(uint32_t player, uint32_t root, const float actor[16],
         // The bat stays at the hip until the windup starts at 0x583807.
         // A tap skips it and goes straight to the actual swing.
         int winding = kind==ITEM_BAT && MEM8(player+0x1ec) && MEM8(player+0x224);
-        active = winding || swing_phase(action,MEM32(player+0x234))==SWING_RECOVERY;
+        active = winding || phase==SWING_RECOVERY;
     } else {
         // 0x58387b clears the windup even on a cancelled throw.
         active = MEM8(player+0x21c) || action==ACTION_THROW;
@@ -1941,19 +1997,105 @@ void __wrap_recomp_game_005762A0(void) {
                       health,health-loss,source,dx,dz,damage.peak);
 }
 
-// A during a sideways walk/run selects a roll at 0x58626f. Leave the
-// other branches (including climbing) and other actors' actions intact.
+// Game 1.2 starts the jump/roll effect at 0x586370 and the fall effect
+// at 0x57c803. Both callers keep the player in ESI. Skip just these
+// starts for jumps, leaving concurrent recoil, damage and ordinary falls.
+extern void __real_recomp_game_00444D20(void);
+void __wrap_recomp_game_00444D20(void) {
+    uint32_t game = player_game();
+    if (g_ecx == 0x647b28 && game && g_esi && g_esi == MEM32(game + 0xe4)) {
+        uint32_t effect = MEM32(g_esp + 4);
+        unsigned next = MEM32(g_esi + 0x74) & 0x1ff;
+        if ((effect == MEM32(0x647408) && (next == 0x5f || next == 0x61)) ||
+            (effect == MEM32(0x647400) && MEM8(g_esi + 0x41c))) {
+            if (test) fprintf(stderr, "[jump] muted effect %u\n", effect);
+            g_eax = 1;
+            g_esp += 8; // ret 4
+            return;
+        }
+    }
+    __real_recomp_game_00444D20();
+}
+
+// 0x40e890 returns elapsed time and total track length in milliseconds.
+// At 0x586f38 the low ledge scales a 0.6 m track, the high one a 1 m track.
+static ClimbView player_climb(uint32_t player, unsigned pose, const float start[3]) {
+    uint32_t saved = g_ecx;
+    g_esp -= 8;
+    g_ecx = player + 0xbc;
+    hle_call_guest(0x40e890, 2, (uint32_t[]){g_esp, g_esp + 4});
+    uint32_t duration = MEM32(g_esp + 4);
+    g_esp += 8;
+    g_ecx = saved;
+    float height = MEMF(player + 0x8c) * (pose == 0x68 ? .6f : 1.f);
+    if (test) fprintf(stderr, "[climb] pose %#x height %.3f duration %u\n", pose, height, duration);
+    return climb_start(MEM32(player + 0x68), MEM32(player_game() + 0x2b0c),
+                       pose, start, hle_ptr(player + 0x30), height, duration);
+}
+
+// The game advances the motion track at 0x572f0e and ticks the model
+// separately at 0x5732f7. Give both the same extra time, leaving the
+// player tick (physics, weapon timers and input) at normal speed.
+extern void __real_recomp_game_0040F1B0(void);
+void __wrap_recomp_game_0040F1B0(void) {
+    uint32_t model = climbView.model;
+    if (model && !thirdPerson) {
+        uint32_t player = active_character();
+        if (player && g_ecx == player + 0xbc && MEM32(player + 0x68) == model &&
+            player_in_control(player) && MEM32(player + 0x40c) == 4 &&
+            (MEM32(player + 0x70) & 0x1ff) == climbView.pose) {
+            uint32_t dt = MEM32(g_esp + 4);
+            uint32_t before = climb_time(climbView.ticks);
+            climbView.ticks += dt;
+            uint32_t scaled = climb_time(climbView.ticks) - before;
+            MEM32(g_esp + 4) = scaled;
+            if (scaled > dt)
+                hle_call_guest(MEM32(MEM32(model) + 0x14), 2, (uint32_t[]){model, scaled - dt});
+        }
+    }
+    __real_recomp_game_0040F1B0();
+}
+
+// 0x586190 chooses between rolls, jumps and climbs by the last animation.
+// In first person use the run branch for every direction of travel. It
+// still checks the ledge first and handles vertical speed and collisions.
 extern void __real_recomp_game_00586190(void);
 void __wrap_recomp_game_00586190(void) {
     uint32_t player = g_ecx;
-    unsigned pose = MEM32(player + 0x70) & 0x1ff;
-    if (pose >= 0xb && pose <= 0xe && quest_first_person() &&
-        fam_touch_mode() == TOUCH_FOOT && player == MEM32(player_game() + 0xe4)) {
-        if (test) fprintf(stderr, "[fps] blocked roll from pose %#x\n", pose);
-        g_esp += 4; // ret
+    if (!quest_first_person() || fam_touch_mode() != TOUCH_FOOT ||
+        player != MEM32(player_game() + 0xe4) || !player_in_control(player)) {
+        __real_recomp_game_00586190();
         return;
     }
+    uint32_t animation = MEM32(player + 0x70);
+    unsigned pose = animation & 0x1ff;
+    // Idle, forward/backward, strafe and diagonal locomotion (0x57d310..0x57dcf3).
+    if (!((pose >= 1 && pose <= 9) || (pose >= 0xb && pose <= 0x14))) {
+        __real_recomp_game_00586190();
+        return;
+    }
+    if (MEM8(player + 0x1e4)) {
+        g_esp += 4; // No jump or sideways roll while crouched.
+        return;
+    }
+    float start[3];
+    memcpy(start, hle_ptr(player + 0x24), sizeof start);
+    MEM32(player + 0x70) = 5;
     __real_recomp_game_00586190();
+    if (MEM32(player + 0x70) == 5) MEM32(player + 0x70) = animation;
+    unsigned action = MEM32(player + 0x40c), result = MEM32(player + 0x70) & 0x1ff;
+    if (action == 11 && result == 0x61) {
+        // Use the native run speed (0x57d3b4) and the same horizontal
+        // axes as walking. Never rotate the player to steer a jump.
+        float velocity[3] = {MEMF(0x6234b0) * MEMF(player + 0x65c), 0, 0};
+        walk_velocity(velocity, hle_ptr(player + 0x30), touch.jump_x, touch.jump_y);
+        MEMF(player + 0x420) = velocity[0];
+        MEMF(player + 0x428) = velocity[2];
+        if (test) fprintf(stderr, "[launch] pose %#x stick %.3f %.3f speed %.3f %.3f\n",
+                          pose, touch.jump_x, touch.jump_y, velocity[0], velocity[2]);
+    } else if (action == 4 && (result == 0x68 || result == 0x69)) {
+        climbView = player_climb(player, result, start);
+    }
 }
 
 // The player tick samples the scene camera for the aim ray. Supply the
@@ -1963,8 +2105,9 @@ void __wrap_recomp_game_005937B0(void) {
     uint32_t game = player_game(), player = g_ecx;
     uint32_t cam = game ? MEM32(game + 0x50) : 0;
     float original[16], base[16], actor[16], aim[16];
-    if (!cam || !quest_character_view() || player != MEM32(game + 0xe4) ||
-        MEM8(player + 0xada) || !MEM8(player + 0x5d) || MEM32(player + 0x9c)) {
+    if (!player || player != active_character() || !player_in_control(player)) {
+        // A script may take over between input sampling and this tick.
+        if (game && player == MEM32(game + 0xe4)) pendingTurn = 0;
         __real_recomp_game_005937B0();
         return;
     }
@@ -2018,7 +2161,15 @@ void __wrap_recomp_game_005937B0(void) {
     memcpy(hle_ptr(cam + 0x10), aim, sizeof aim);
     // Reset the double-tap detector before 0x58fc8b can overwrite the
     // current pose and synthesize a jump press on a second strafe.
-    if (!gunner) MEM32(player + 0xae4) = 0;
+    if (!gunner) {
+        MEM32(player + 0xae4) = 0;
+        // 0x57caf2 marks a fall from a running jump. After impact the
+        // landing clip locks input for another 750 ms (0x57c6a4).
+        // Expire only that wait and let the game finish action 5.
+        if (MEM8(player + 0x41c) && MEM32(player + 0x40c) == 5 &&
+            (MEM32(player + 0x70) & 0x1ff) == 0x67)
+            MEM32(player + 0x44c) = 0;
+    }
     __real_recomp_game_005937B0();
     if (pointing) MEM8(player+0x1ed) = freeAngle;
     if (item.root && item.root == MEM32(player+0x564)) restore_item(item);

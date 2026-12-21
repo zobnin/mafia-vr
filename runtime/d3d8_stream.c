@@ -30,7 +30,7 @@ typedef void (GL_APIENTRY *PFN_rangebv)(GLenum, GLuint, GLuint, GLsizei, GLenum,
 static PFN_fence p_fence; static PFN_wait p_wait; static PFN_delsync p_delsync;
 PFN_rangebv fam_glDrawRangeElementsBaseVertex;
 
-#define SEG (4u << 20)
+#define SEG FAM_STREAM_SEGMENT
 static struct {
     int on;
     GLuint buf;

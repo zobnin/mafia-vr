@@ -444,12 +444,21 @@ mode. Setting `FAMILIA_GLTHREAD=0` before startup disables the worker.
 
 For stereo world draws the game uploads the world-view transform and
 OpenXR supplies each eye's projection. Switching back to the virtual screen
-restores the game's projection. Face groups that share frequently rewritten
-24- or 32-byte vertices reuse one copy of the buffer (up to 128 KiB) in the
-GPU streaming ring. Unlocking the buffer, changing the stride or rotating the
-ring invalidates that copy. Draw order, texture filtering and shadows stay
-the same. The log reports streamed bytes under `[stream]` and the number of
-reused vertex ranges under `[gpu]`.
+restores the game's projection.
+
+LS3D updates some static city buffers when you drive into a new district.
+Four closely spaced updates put a buffer in the GPU streaming ring. After
+three full frames without a write, the next draw updates the static GPU
+copy with all pending changes. This keeps occasional updates during a long
+drive from turning into permanent per-frame uploads.
+
+Face groups that share frequently rewritten 24- or 32-byte vertices reuse
+one copy of the buffer (up to 128 KiB) in the current ring segment. Unlocking
+the buffer, changing the stride or rotating the ring invalidates that copy.
+Full copies can use up to 2 MiB per frame, half a segment. Further misses
+upload just the requested vertex range. The log reports streamed bytes and
+mid-frame rotations under `[stream]`, and static buffer updates and reused
+vertex ranges under `[gpu]`.
 
 ## Developer checks
 
@@ -475,6 +484,10 @@ build/quest/check-umbrella
 cc -std=c11 -O2 -fno-strict-aliasing -Ithird_party/pcrecomp/recomp32 -Ithird_party/pcrecomp/win32hle \
     quest/checks/glass.c quest/native/glass.c -lm -o build/quest/check-glass
 build/quest/check-glass
+clang -std=gnu11 -O2 -fno-strict-aliasing -ffunction-sections -fdata-sections -Wl,--gc-sections -DFAMILIA_QUEST \
+    -Iquest/native -Iruntime -Ithird_party/pcrecomp/recomp32 -Ithird_party/pcrecomp/win32hle \
+    $(pkg-config --cflags sdl2) quest/checks/stream.c runtime/gl_load.c -lm -o build/quest/check-stream
+build/quest/check-stream
 clang -std=gnu11 -O2 -fno-strict-aliasing -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -Ithird_party/pcrecomp/recomp32 $(pkg-config --cflags-only-I sdl2) \
     quest/checks/audio.c -pthread -lm -o build/quest/check-audio

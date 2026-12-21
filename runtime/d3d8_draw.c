@@ -868,7 +868,7 @@ static const void *stream_indices(fam_buffer *ib, uint32_t start, uint32_t n, in
  * two references to it. Keep the range path for other and larger buffers. */
 static long shared_vertices(fam_buffer *vb, uint32_t stride, uint32_t first,
                             uint32_t count, uint32_t index_bytes) {
-    if (vb->rewrites < 4 || vb->size > 128 * 1024 || index_bytes > 128 * 1024 ||
+    if (vb->rewrites < FAM_STREAM_REWRITES || vb->size > 128 * 1024 || index_bytes > 128 * 1024 ||
         (stride != 24 && stride != 32) ||
         vb->size % stride || (uint64_t)g_dev.base_vertex + first + count > vb->size / stride)
         return -1;
@@ -877,9 +877,18 @@ static long shared_vertices(fam_buffer *vb, uint32_t stride, uint32_t first,
      * so reserve both uploads before recording the snapshot's epoch. */
     if (vb->stream_stride != stride || vb->stream_version != vb->version ||
         vb->stream_epoch != fam_stream_epoch) {
+        /* A segment rotation invalidates every snapshot. Interleaved city
+         * draws can otherwise refill the ring with the same buffers over
+         * and over. Leave half a segment for indices and exact ranges.
+         * Only Present resets this budget, never a mid-frame rotation. */
+        static uint64_t frame;
+        static uint32_t copied;
+        if (frame != g_dev.frame) { frame = g_dev.frame; copied = 0; }
+        if (copied + vb->size > FAM_STREAM_SEGMENT / 2) return -1;
         fam_stream_need(vb->size + index_bytes + 2 * stride);
         long off = fam_stream_put(hle_ptr(vb->mem), vb->size, stride);
         if (off < 0) return -1;
+        copied += vb->size;
         vb->stream_base = (uint32_t)off / stride;
         vb->stream_stride = stride;
         vb->stream_version = vb->version;

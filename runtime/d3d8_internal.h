@@ -57,14 +57,17 @@ typedef struct {
     uint32_t gl;                 /* GL buffer name, 0 when drawn from client memory */
     uint32_t dirty_lo, dirty_hi; /* byte range written since the last upload */
     uint32_t lock_off, lock_size;
-    uint32_t rewrites;           /* uploads after the first; past a few the buffer is streamed instead */
+    uint32_t rewrites;           /* subdata uploads before switching to the streaming ring */
     uint32_t version;            /* bumped at each Unlock: streamed copies of older data are stale */
 #ifdef FAMILIA_QUEST
+    uint64_t last_write;
     /* Vertex offset of the complete shared buffer in the current ring segment.
      * A zero stride means there is no snapshot yet. */
     uint32_t stream_base, stream_stride, stream_version, stream_epoch;
 #endif
 } fam_buffer;
+
+enum { FAM_STREAM_REWRITES = 4, FAM_STREAM_SEGMENT = 4u << 20 };
 
 typedef struct {
     uint32_t obj;                    /* the guest IDirect3DDevice8 */

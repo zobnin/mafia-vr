@@ -300,8 +300,20 @@ static void b_Lock(void) {                           /* (this, offset, size, BYT
     MEM32(A32(3)) = b->mem + off;
     RET(D3D_OK, 5);
 }
+#ifdef FAMILIA_QUEST
+/* LS3D also rewrites static city geometry as districts come into view.
+ * Count only bursts of updates. Check before a new write (even if the
+ * buffer was off-screen) and before drawing an unchanged buffer. */
+static void expire_rewrites(fam_buffer *b) {
+    if (g_dev.frame - b->last_write > 3) b->rewrites = 0;
+}
+#endif
 static void b_Unlock(void) {
     fam_buffer *b = fam_buffer_of(A32(0));
+#ifdef FAMILIA_QUEST
+    expire_rewrites(b);
+    b->last_write = g_dev.frame;
+#endif
     b->version++;
     uint32_t lo = b->lock_off, hi = b->lock_off + b->lock_size;
     if (b->dirty_hi <= b->dirty_lo) { b->dirty_lo = lo; b->dirty_hi = hi; }
@@ -343,14 +355,21 @@ static void bind_target(uint32_t target, GLuint b) { if (target == GL_ARRAY_BUFF
  * glBufferSubData on a buffer the GPU may still read makes the driver copy it. */
 int fam_stream_on(void);
 static int stream_rewritten(fam_buffer *b) {
-    if (b->rewrites < 4 || !fam_stream_on()) return 0;
-    if (b->rewrites == 4) {
+    if (b->rewrites < FAM_STREAM_REWRITES || !fam_stream_on()) return 0;
+#ifdef FAMILIA_QUEST
+    /* Keep the dirty range across streamed draws. The first static draw
+     * must bring the original GL buffer up to date, including partial writes. */
+    expire_rewrites(b);
+    return b->rewrites >= FAM_STREAM_REWRITES;
+#else
+    if (b->rewrites == FAM_STREAM_REWRITES) {
         if (fam_config_int("stats", 0))
             fprintf(stderr, "[d3d8] %s %u KB rewritten every frame: streamed from now on\n", b->kind == FAM_RES_VB ? "VB" : "IB", b->size >> 10);
         b->rewrites++;
     }
     b->dirty_hi = b->dirty_lo = 0;
     return 1;
+#endif
 }
 uint32_t fam_buffer_gl(fam_buffer *b, uint32_t target) {
     if (b->usage & D3DUSAGE_DYNAMIC) return 0;

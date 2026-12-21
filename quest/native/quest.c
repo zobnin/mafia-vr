@@ -51,7 +51,7 @@ static float testYaw, testPitch, testReach, testSide;
 static XrPosef seriesOrigin;
 static XrPosef tracking_origin(void);
 static int inSeries;
-static float testRay[6], testCamera[16];
+static float testRay[6], testTarget[3], testCamera[16];
 static int testShot, testWound;
 static int running, acquired, stereo, anchored, test;
 int quest_stereo(void) { return stereo; }
@@ -1549,7 +1549,7 @@ unsigned quest_program(const char *vs, const char *fs, const char *name) {
 }
 
 // Compare the game's shot vector with the actual GL crosshair in each
-// eye. Sample the ray in the plane of this frame's HUD marker.
+// eye. On foot, sample at the depth the game picked before adding spread.
 static void check_reticle(XrPosef pointer, const float center[4]) {
     float aim[16], d[3], localPoint[3];
     const float *ray=testRay+3;
@@ -1559,8 +1559,10 @@ static void check_reticle(XrPosef pointer, const float center[4]) {
         fprintf(stderr,"[sight] shot points away from marker\n");
         return;
     }
+    for (int i=0;i<3;i++) d[i]=testTarget[i]-aim[12+i];
+    float depth=fam_touch_mode()==TOUCH_FOOT ? dot3(d,aim+8) : reticleDistance;
     for (int i=0;i<3;i++) d[i]=aim[12+i]-testRay[i];
-    float t=(reticleDistance+dot3(d,aim+8))/forward;
+    float t=(depth+dot3(d,aim+8))/forward;
     for (int i=0;i<3;i++) d[i]=testRay[i]-testCamera[12+i]+t*ray[i];
     for (int i=0;i<3;i++) localPoint[i]=dot3(testCamera+4*i,d);
     for (int eye=0;eye<2;eye++) {
@@ -1569,9 +1571,9 @@ static void check_reticle(XrPosef pointer, const float center[4]) {
         for (int i=0;i<4;i++)
             clip[i]=m[i]*localPoint[0]+m[i+4]*localPoint[1]+m[i+8]*localPoint[2]+m[i+12];
         float x=center[eye*2], y=center[eye*2+1];
-        fprintf(stderr,"[sight] eye %d center %.2f %.2f delta %.2f %.2f px\n",eye,
+        fprintf(stderr,"[sight] eye %d center %.2f %.2f delta %.2f %.2f px at %.3f m\n",eye,
                 (1+x)*quest_width*.5f,(1-y)*quest_height*.5f,
-                (clip[0]/clip[3]-x)*quest_width*.5f,(y-clip[1]/clip[3])*quest_height*.5f);
+                (clip[0]/clip[3]-x)*quest_width*.5f,(y-clip[1]/clip[3])*quest_height*.5f,depth);
     }
 }
 
@@ -1859,6 +1861,7 @@ void __wrap_recomp_game_005A84A0(void) {
         if (MEM32(g_esp+44)==1) single=g_ecx;
         float *r=testRay;
         memcpy(r,hle_ptr(g_esp+8),sizeof testRay);
+        memcpy(testTarget,hle_ptr(shooter+0x200),sizeof testTarget);
         testShot=1;
         fprintf(stderr,"[ray] %.3f %.3f %.3f | %.3f %.3f %.3f\n",r[0],r[1],r[2],r[3],r[4],r[5]);
     }
@@ -1889,6 +1892,7 @@ static void dirty_children(uint32_t root) {
 typedef struct {
     uint32_t root;
     float saved[16];
+    float barrel;
 } HeldModel;
 
 static HeldModel place_model(uint32_t root, uint32_t end, const float pointer[16]) {
@@ -1898,7 +1902,7 @@ static HeldModel place_model(uint32_t root, uint32_t end, const float pointer[16
     if (end) {
         float node[16];
         frame_matrix(end, node);
-        held_pose(moved, pointer, model.saved, node);
+        model.barrel = held_pose(moved, pointer, model.saved, node);
         pointer = moved;
     }
     memcpy(hle_ptr(root+0x10), pointer, sizeof model.saved);
@@ -2215,8 +2219,8 @@ void __wrap_recomp_game_00586190(void) {
     }
 }
 
-// The player tick samples the scene camera for the aim ray. Supply the
-// controller pose here only. Rendering and locomotion use the headset.
+// The player tick samples the scene camera for the aim ray. Rendering
+// and locomotion use the headset.
 extern void __real_recomp_game_005937B0(void);
 void __wrap_recomp_game_005937B0(void) {
     uint32_t game = player_game(), player = g_ecx;
@@ -2270,9 +2274,17 @@ void __wrap_recomp_game_005937B0(void) {
     int ranged = equipped(player);
     int fromHand = (ranged || MEM32(player+0x1e8)==ITEM_THROWABLE) && right_pose(&pointer);
     int pointing = fromHand && ranged;
-    tracked_camera(aim, base, view_origin(), fromHand ? pointer : tracked);
+    XrPosef origin = view_origin();
+    tracked_camera(aim, base, origin, fromHand ? pointer : tracked);
     if (ranged) keep_weapon_ready(player);
     HeldModel item = pointing ? place_item(player, aim) : (HeldModel){0};
+    if (item.root && display.crosshair && !gunner && !scope_view()) {
+        // 0x590be1 finds the target from the camera. 0x585022 aims from
+        // the tracked muzzle to that point before applying weapon spread.
+        float eyes[16];
+        tracked_camera(eyes, base, origin, tracked);
+        reticle_camera(aim, eyes+12, item.barrel);
+    }
     uint8_t freeAngle = MEM8(player+0x1ed);
     if (pointing) MEM8(player+0x1ed) = 1; // allow aim outside the body's forward half at 0x5851cd
     memcpy(hle_ptr(cam + 0x10), aim, sizeof aim);

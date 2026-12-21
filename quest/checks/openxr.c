@@ -45,8 +45,12 @@ void __real_recomp_game_00586190(void) {
     }
     g_esp += 4;
 }
+static float tickCamera[16], tickGun[16];
 void __real_recomp_game_005937B0(void) {
     doubleTap = MEM32(g_ecx + 0xae4);
+    memcpy(tickCamera,hle_ptr(CAM+0x10),sizeof tickCamera);
+    uint32_t gun = MEM32(PLAYER+0x564);
+    if (gun) memcpy(tickGun,hle_ptr(gun+0x10),sizeof tickGun);
     if (switchItem) {
         MEM8(g_ecx + 0x230) = 1;
         MEM32(g_ecx + 0x1f0) = 0x6368e8;
@@ -1410,6 +1414,46 @@ static void airport_camera(void) {
     truck_seat(0);
 }
 
+static void crosshair_aim(void) {
+    const uint32_t gun=0x20000, tip=0x20400;
+    MEM32(PLAYER+0x564)=gun;
+    MEM32(PLAYER+0x210)=tip;
+    MEM32(PLAYER+0x1e8)=1;
+    MEM8(PLAYER+0x1e5)=1;
+    MEM32(gun+0xac)=MEM32(tip+0xac)=0x21;
+    fam_mat_identity(hle_ptr(gun+0x10));
+    fam_mat_identity(hle_ptr(tip+0x10));
+    MEMF(tip+0x48)=.3f;
+    handTracked=1;
+    hand=tracked=identity;
+    tracked.position.x=-.06f; // Lean without moving the controller.
+    hand.position=(XrVector3f){.19f,-.16f,-.38f};
+    for (int pass=0; pass<3; ++pass) {
+        display.crosshair=pass!=1;
+        MEM32(GAME+0x5c)=pass==2 ? SCOPE_VIEW : WALK_VIEW;
+        g_ecx=PLAYER;
+        __wrap_recomp_game_005937B0();
+        assert(fabsf(tickGun[12]-.19f)<1e-5f && fabsf(tickGun[13]-1.52f)<1e-5f);
+        assert(tickGun[10]==1 && fabsf(tickGun[14]-.5f)<1e-5f);
+        if (!pass) {
+            // Wall 1 m from the eyes, 32 cm beyond the muzzle.
+            assert(fabsf(tickCamera[14]-.8f)<1e-5f);
+            float t=(1.12f-tickCamera[14])/tickCamera[10];
+            assert(fabsf(tickCamera[12]+t*tickCamera[8]-(-.06f+.25f/10.38f))<1e-5f);
+            assert(fabsf(tickCamera[13]+t*tickCamera[9]-(1.68f-.16f/10.38f))<1e-5f);
+        } else {
+            // Iron sights and the magnified scope retain the barrel axis.
+            assert(!memcmp(tickCamera,tickGun,sizeof tickGun));
+        }
+        assert(!MEMF(CAM+0x44) && !MEMF(gun+0x44));
+    }
+    handTracked=0;
+    hand=tracked=identity;
+    MEM32(GAME+0x5c)=WALK_VIEW;
+    MEM32(PLAYER+0x564)=MEM32(PLAYER+0x210)=MEM32(PLAYER+0x1e8)=0;
+    MEM8(PLAYER+0x1e5)=0;
+}
+
 static void scope_camera(void) {
     const uint32_t hud=0x6bf980, flags=hud+0x40a4;
     MEM32(PLAYER+0x1e8)=3;
@@ -1522,6 +1566,7 @@ int main(void) {
     state = XR_SESSION_STATE_FOCUSED;
     anchor = identity;
     controls_restore(&display,1,-1);
+    crosshair_aim();
     lens_flares();
     newspaper_cuts();
     armory_chair();

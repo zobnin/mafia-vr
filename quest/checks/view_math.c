@@ -991,7 +991,7 @@ int main(void) {
     memcpy(item, world, sizeof item);
     memcpy(end, world, sizeof end);
     end[12]+=.5f; end[13]+=.08f;
-    held_pose(held,camera,item,end);
+    equal(held_pose(held,camera,item,end),.5f);
     for (int i=0; i<3; i++) {
         equal(held[12+i]+held[4+i]*.08f+held[8+i]*.5f,camera[12+i]+.5f*camera[8+i]);
     }
@@ -1047,7 +1047,7 @@ int main(void) {
     pointer = yaw_origin(center,3.14159265f);
     assert(!reticle_center(l,pointer,&eye));
 
-    // Independently project the shot from different muzzle positions
+    // Independently project the barrel axis from different muzzle positions
     // with an offset and pitched controller and asymmetric frusta.
     const float barrels[] = {.12f, .3f, .75f};
     float gun[16];
@@ -1067,6 +1067,28 @@ int main(void) {
                 point[i]=muzzle+(10.f-barrel)*held[8+i];
             }
             for (int i=0;i<2;i++) equal(l[i],ndc(m,point[0],point[1],point[2],i));
+        }
+    }
+    // The game traces the camera forward to pick a point and shoots
+    // from the muzzle to it. Every point picked should project onto the
+    // fixed marker from the centre eye, even for an off-axis gun.
+    eye.pose = center;
+    eye_projection(m,center,&eye,proj);
+    assert(reticle_center(l,rightHand,&eye));
+    for (unsigned k=0; k<sizeof barrels/sizeof barrels[0]; ++k) {
+        float aim[16], delta[3];
+        memcpy(aim,gun,sizeof aim);
+        reticle_camera(aim,unit+12,barrels[k]);
+        for (int i=0;i<3;i++) {
+            delta[i]=aim[12+i]-gun[12+i];
+            for (int j=0;j<3;j++) equal(dot3(aim+4*i,aim+4*j),i==j);
+        }
+        equal(dot3(delta,gun+8),barrels[k]);
+        const float distances[]={.1f,1.f,3.f,20.f,80.f};
+        for (unsigned j=0; j<sizeof distances/sizeof distances[0]; ++j) {
+            float target[3];
+            for (int i=0;i<3;i++) target[i]=aim[12+i]+distances[j]*aim[8+i];
+            for (int i=0;i<2;i++) equal(l[i],ndc(m,target[0],target[1],target[2],i));
         }
     }
     // A world-horizontal edge through the sight stays parallel to its

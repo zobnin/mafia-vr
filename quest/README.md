@@ -390,9 +390,11 @@ controls the release and flight.
 Point the right Touch controller to aim independently of your gaze. In
 first person both eyes see the crosshair 10 m from the controller along
 the barrel. It stays at that distance as you aim across railings or past
-the edge of cover. Shots still travel from the muzzle. When you hold
-the gun to one side, parallax can offset the impact from the crosshair
-on nearer or more distant targets.
+the edge of cover. On foot, the game finds the target under the crosshair
+as seen from between your eyes. The shot travels from the muzzle toward
+that point, even when you hold the gun low or to one side. Weapon spread
+and cover in front of the muzzle can still affect where the shot lands.
+When firing from a vehicle, aim along the barrel.
 The flash and smoke start at the tracked muzzle, including when firing
 from the moving truck. The smoke then drifts independently of the weapon.
 The compact crosshair stays level with the horizon as you tilt your head
@@ -440,7 +442,8 @@ the regular controls, audio and graphics preferences unchanged.
   to centre between turns. Choose **Smooth** for continuous turning.
   Push the stick further left or right to turn faster, up to 120° per second.
 * **Crosshair** starts on. Turning it off hides both the fixed-distance VR
-  crosshair and the original HUD sight. Controller aiming stays active.
+  crosshair and the original HUD sight. With it off, shots follow the
+  barrel directly. This setting has no effect on the rifle scope.
 
 The game saves these settings in `userdata/quest-display.cfg`. It reads
 older numeric profiles and writes named settings such as `turn=smooth`,
@@ -617,8 +620,11 @@ entries show the angle applied and the resulting heading. The `[ray]`
 entries record the actual in-game shot vectors. For single projectiles,
 `[ray] queued` gives the segment length from the muzzle before moving
 objects are tested. For a shot with a visible crosshair, `[sight]` reports
-the centre and the projected shot's offset in pixels for each eye at the
-10 m sight distance. Spread can move shots off centre.
+the centre and the projected shot's offset in pixels for each eye. On foot
+it samples the shot at the target depth measured along the barrel from
+the controller. In a vehicle it samples at 10 m. With `level` and
+`hand 0 0`, fire at a nearby wall. The two eyes should show opposite
+horizontal offsets and no consistent vertical bias over several shots.
 With the Mosin-Nagant in VR, use `level`, `hand 0 -6` and `lt` to enter
 camera 5. Check the circular sight and magnification in both eyes.
 Send `stickup`, `stickdown`, `stickdown` at least one second apart.

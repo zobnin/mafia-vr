@@ -12,6 +12,11 @@ static inline void axes(XrQuaternionf q, float a[3][3]) {
 static inline float dot3(const float a[3], const float b[3]) {
     return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
 }
+static inline void cross3(float out[3], const float a[3], const float b[3]) {
+    out[0]=a[1]*b[2]-a[2]*b[1];
+    out[1]=a[2]*b[0]-a[0]*b[2];
+    out[2]=a[0]*b[1]-a[1]*b[0];
+}
 
 // Transform from a local space to another, both expressed in tracking space.
 static inline void relative_pose(XrPosef src, XrPosef dst, float m[4][3]) {
@@ -126,6 +131,28 @@ static inline int reticle_center(float xy[2], XrPosef pointer, const XrView *eye
     xy[0] = (m[8]*reticleDistance + m[12])/w;
     xy[1] = (m[9]*reticleDistance + m[13])/w;
     return 1;
+}
+
+// Trace through the fixed marker from the midpoint between the eyes.
+// Start at the muzzle plane so geometry behind the barrel can't turn a
+// shot backwards. Only the targeting camera moves, never the weapon.
+static inline void reticle_camera(float aim[16], const float eye[3], float barrel) {
+    float ray[3];
+    for (int i=0; i<3; ++i)
+        ray[i] = (aim[12+i]-eye[i]) + reticleDistance*aim[8+i];
+    float depth = dot3(ray,aim+8);
+    if (!(depth > .05f)) return;
+    float start = fmaxf(0, 1.f - (reticleDistance-barrel)/depth);
+    float length = sqrtf(dot3(ray,ray));
+    for (int i=0; i<3; ++i) {
+        aim[12+i] = eye[i] + start*ray[i];
+        aim[8+i] = ray[i]/length;
+    }
+    // Keep the controller's up reference, even when aiming vertically.
+    cross3(aim,aim+4,aim+8);
+    float width = sqrtf(dot3(aim,aim));
+    for (int i=0; i<3; ++i) aim[i] /= width;
+    cross3(aim+4,aim+8,aim);
 }
 
 // Normal to the game horizon in the same screen coordinates as the HUD

@@ -39,10 +39,11 @@ static void check_profile(const char *model, int w, int h) {
     }
     // Options -> VR resets both groups together.
     display_restore(&d,1440,1440,119.99f);
+    d.lens_flare=1;
     controls_restore(&d,0,0);
     assert(d.selected==2 && d.rate==3 && !d.crosshair && !d.snap_degrees);
     display_reset(&d);
-    assert(d.selected==0 && d.rate==1 && d.crosshair && d.snap_degrees==45);
+    assert(d.selected==0 && d.rate==1 && !d.lens_flare && d.crosshair && d.snap_degrees==45);
     controls_restore(&d,0,180);
     assert(!d.crosshair && d.snap_degrees==45);
     display_restore(&d,9999,1920,90);

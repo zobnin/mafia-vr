@@ -47,7 +47,7 @@ void display_load(void) {
     char path[1024];
     snprintf(path,sizeof path,"%s/quest-display.cfg",fam_user_dir());
     FILE *f = fopen(path,"r");
-    int w=0,h=0,crosshair=1,degrees=-1;
+    int w=0,h=0,lens_flare=0,crosshair=1,degrees=-1;
     float hz=0;
     if (f) {
         char line[128], extra;
@@ -57,6 +57,8 @@ void display_load(void) {
             line[strcspn(line,"\r\n")]=0;
             if (sscanf(line,"resolution=%5dx%5d %c",&x,&y,&extra)==2) w=x,h=y;
             else if (sscanf(line,"refresh_hz=%8f %c",&rate,&extra)==1) hz=rate;
+            else if (!strcmp(line,"lens_flare=on")) lens_flare=1;
+            else if (!strcmp(line,"lens_flare=off")) lens_flare=0;
             else if (!strcmp(line,"crosshair=on")) crosshair=1;
             else if (!strcmp(line,"crosshair=off")) crosshair=0;
             else if (!strcmp(line,"turn=smooth")) degrees=0;
@@ -69,6 +71,7 @@ void display_load(void) {
         fclose(f);
     }
     display_restore(&display,w,h,hz);
+    display.lens_flare=lens_flare;
     controls_restore(&display,crosshair,degrees);
 }
 
@@ -79,8 +82,9 @@ void display_save(void) {
     EyeSize s=display.sizes[display.selected];
     FILE *f=fopen(tmp,"w");
     if (f) {
-        fprintf(f,"resolution=%dx%d\nrefresh_hz=%.2f\ncrosshair=%s\n",
-                s.width,s.height,display.rates[display.rate],display.crosshair ? "on" : "off");
+        fprintf(f,"resolution=%dx%d\nrefresh_hz=%.2f\nlens_flare=%s\ncrosshair=%s\n",
+                s.width,s.height,display.rates[display.rate],
+                display.lens_flare ? "on" : "off",display.crosshair ? "on" : "off");
         if (display.snap_degrees) fprintf(f,"turn=snap %d\n",display.snap_degrees);
         else fputs("turn=smooth\n",f);
         int ok=!ferror(f);
@@ -93,9 +97,10 @@ void display_save(void) {
 // Game 1.2 menu records and widget IDs from optionsb.mnu and optionsa.mnu.
 enum { CONTROLS=100, AUDIO_VIDEO=101, VR=102, OPTIONS_BACK=400,
        GAMMA_LABEL=75, GAMMA_SLIDER=80,
-       RESET=90, BACK=91, RESOLUTION=113, REFRESH, TURN, CROSSHAIR,
+       RESET=90, BACK=91, RESOLUTION=113, REFRESH, LENS_FLARE, TURN, CROSSHAIR,
+       VR_COUNT=CROSSHAIR-RESOLUTION+1,
        TAB=101, GUIDE=LAYOUT_COUNT, BINDING=300, GUIDE_TEXT=320,
-       BUTTON_TAG=0x62757474, TEXT_TAG=0x73747874 };
+       BUTTON_TAG=0x62757474, TEXT_TAG=0x73747874, SELECT_TAG=0x6273656c };
 typedef struct {
     uint32_t id, type;
     float x,y,w,h;
@@ -105,7 +110,7 @@ _Static_assert(sizeof(MenuRecord)==32,"MNU item");
 typedef struct {
     MenuRecord record;
     char title[8], video[16], controls[16];
-    char captions[4][32], values[4][32];
+    char captions[VR_COUNT][32], values[VR_COUNT][32];
     char touch_title[48], tabs[3][24], actions[TK_COUNT][32], buttons[TK_COUNT][32], reset[24];
     char notes[5][80];
 } Labels;
@@ -119,10 +124,11 @@ void display_labels(void) {
     if (display.rate_count)
         snprintf(values[1],sizeof values[1],"%.0f Hz",display.rates[display.rate]);
     else strcpy(values[1],"System");
+    strcpy(values[2],display.lens_flare ? "On" : "Off");
     if (display.snap_degrees)
-        snprintf(values[2],sizeof values[2],"Snap %d deg",display.snap_degrees);
-    else strcpy(values[2],"Smooth");
-    strcpy(values[3],display.crosshair ? "On" : "Off");
+        snprintf(values[3],sizeof values[3],"Snap %d deg",display.snap_degrees);
+    else strcpy(values[3],"Smooth");
+    strcpy(values[4],display.crosshair ? "On" : "Off");
 }
 
 static uint32_t item_by_id(uint32_t menu, unsigned id) {
@@ -233,37 +239,41 @@ static void hide_gamma(uint32_t menu) {
 
 static void refresh_values(uint32_t menu) {
     display_labels();
-    for (unsigned i=0;i<4;++i) {
+    for (unsigned i=0;i<VR_COUNT;++i) {
         uint32_t item=item_by_id(menu,RESOLUTION+i);
         if (item) MEM32(item+0x10)=hle_va(labels->values[i]);
     }
 }
 
-// Reuse the original window, four cycling buttons and footer from a fresh
-// optionsa.mnu instance. Its parent ID selects the VR action handler.
+// optionsa.mnu has four selectors (113..116). Append one more so both
+// widget order and ID order follow the rows when navigating with the stick.
 static void vr_settings(uint32_t menu, uint32_t reset, uint32_t back) {
     uint32_t window=MEM32(menu+8), video=item_by_id(menu,49), controls=item_by_id(menu,70);
     uint32_t divider=item_by_id(menu,6), footer=item_by_id(menu,7);
     if (!window || !video || !controls || !divider || !footer) return;
-    for (unsigned i=0;i<4;++i)
-        if (!item_by_id(menu,202+i) || !item_by_id(menu,RESOLUTION+i)) return;
+    for (unsigned i=0;i<VR_COUNT;++i)
+        if (!item_by_id(menu,201+i)) return;
+    for (unsigned id=RESOLUTION;id<CROSSHAIR;++id)
+        if (!item_by_id(menu,id)) return;
+    MenuRecord sight={CROSSHAIR,SELECT_TAG,225,0,200,25,263,0x1f00b1};
+    if (!add_item(menu,sight,labels->values[CROSSHAIR-RESOLUTION])) return;
     MEM32(menu+0x28)=VR;
     hide_items(menu);
     MEM32(window+0x10)=hle_va(labels->title);
-    MEMF(window+0x28)=150*MEMF(0x6bd88c);
-    MEMF(window+0x20)=300*MEMF(0x6bd88c);
+    MEMF(window+0x28)=135*MEMF(0x6bd88c);
+    MEMF(window+0x20)=330*MEMF(0x6bd88c);
     strcpy(labels->video,"Video");
     strcpy(labels->controls,"Controls");
     MEM32(video+0x10)=hle_va(labels->video);
     MEM32(controls+0x10)=hle_va(labels->controls);
     show_row(video,10);
-    show_row(divider,103);
-    show_row(controls,110);
-    show_row(footer,205);
-    const char *captions[]={"Resolution","Refresh Rate","1st Person Turn","Crosshair"};
-    const float rows[]={42,72,142,172};
-    for (unsigned i=0;i<4;++i) {
-        uint32_t caption=item_by_id(menu,202+i), value=item_by_id(menu,RESOLUTION+i);
+    show_row(divider,133);
+    show_row(controls,140);
+    show_row(footer,235);
+    const char *captions[]={"Resolution","Refresh Rate","Lens Flare","1st Person Turn","Crosshair"};
+    const float rows[]={42,72,102,172,202};
+    for (unsigned i=0;i<VR_COUNT;++i) {
+        uint32_t caption=item_by_id(menu,201+i), value=item_by_id(menu,RESOLUTION+i);
         strcpy(labels->captions[i],captions[i]);
         MEM32(caption+0x10)=hle_va(labels->captions[i]);
         show_row(caption,rows[i]+2);
@@ -272,8 +282,8 @@ static void vr_settings(uint32_t menu, uint32_t reset, uint32_t back) {
         centre_button(value,225,200);
         show_row(value,rows[i]);
     }
-    show_row(reset,218);
-    show_row(back,218);
+    show_row(reset,248);
+    show_row(back,248);
     refresh_values(menu);
     menu_focus(menu,RESOLUTION);
 }
@@ -472,6 +482,7 @@ void __wrap_recomp_game_005E0D40(void) {
     __real_recomp_game_005E0D40();
     if (id==RESOLUTION) display.selected=(display.selected+1)%display.count;
     if (id==REFRESH && display.rate_count) display.rate=(display.rate+1)%display.rate_count;
+    if (id==LENS_FLARE) display.lens_flare=!display.lens_flare;
     if (id==TURN) display.snap_degrees=next_turn(display.snap_degrees);
     if (id==CROSSHAIR) display.crosshair=!display.crosshair;
     if (id==RESET) display_reset(&display);

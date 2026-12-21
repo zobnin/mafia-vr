@@ -218,8 +218,6 @@ newspaper in Salieri's hands stays visible.
 
 Local lamp glows follow their scene nodes with per-eye depth during
 gameplay and cutscenes.
-Sun flares fade to transparent at their circular edges so the square
-corners of the original textures no longer brighten the scene.
 The virtual screen and prerecorded videos keep their original framing.
 
 At checkpoints such as 11-03 and 11-05, the screen stays black while the
@@ -381,7 +379,7 @@ textures except on alpha-tested surfaces.
 
 Open **Options → VR** from the main menu or the pause menu. Select a value
 with the left stick and press A to cycle through the choices. Changes apply
-immediately. **Reset to Defaults** restores all four VR settings and leaves
+immediately. **Reset to Defaults** restores all VR settings and leaves
 the regular controls, audio and graphics preferences unchanged.
 
 **Video**
@@ -393,6 +391,9 @@ the regular controls, audio and graphics preferences unchanged.
 * **Refresh Rate** starts at the system rate and lists the frequencies
   reported by OpenXR. The headset may display repeated frames when the
   game cannot reach the selected rate. The FPS counter shows game frames.
+* **Lens Flare** is off by default. Turn it on to see coloured rings when
+  looking towards the sun. The rings fade at the edges to hide the square
+  texture corners. Lamp glows stay visible either way.
 
 **Controls**
 
@@ -405,7 +406,8 @@ the regular controls, audio and graphics preferences unchanged.
 
 The game saves these settings in `userdata/quest-display.cfg`. It reads
 older numeric profiles and writes named settings such as `turn=smooth`,
-`turn=snap 30` and `crosshair=off` the next time you change a setting.
+`turn=snap 30`, `lens_flare=on` and `crosshair=off` the next time you change
+a setting.
 
 ### Rendering
 

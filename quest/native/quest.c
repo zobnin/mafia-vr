@@ -1032,7 +1032,10 @@ extern void __real_recomp_ls3df_10009890(void);
 void __wrap_recomp_ls3df_10009890(void) {
     uint32_t previous = flareFrame;
     flareFrame = MEM32(g_esp + 4);
-    __real_recomp_ls3df_10009890();
+    if (!display.lens_flare && quest_flare_count() > 1)
+        g_esp += 12; // ret 8 at 0x1000aa20
+    else
+        __real_recomp_ls3df_10009890();
     flareFrame = previous;
 }
 

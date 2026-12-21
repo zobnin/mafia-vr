@@ -40,8 +40,9 @@ most of the time. At night or in heavy traffic, it can drop to about **50 FPS**.
   different lighting. The game now draws just one set.
 - **Dropped umbrellas.** An open umbrella could balance upright on its handle.
   It now tips over and rests on the handle and the rim of the canopy.
-- **Square sun flares.** The corners of the flare textures could show up as
-  bright squares. The edges now fade out in a circle.
+- **Square sun flares.** Sun flares are off by default. If you enable
+  **Lens Flare** in [Options → VR](quest/README.md#vr-settings), the edges
+  fade out in a circle to hide the square corners of the textures.
 
 ## Getting started
 

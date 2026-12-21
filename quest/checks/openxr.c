@@ -79,6 +79,31 @@ static enum TouchMode mode = TOUCH_FOOT;
 enum TouchMode fam_touch_mode(void) { return mode; }
 int fam_cutscene_playing(void) { return 0; }
 
+static unsigned drawnFlare;
+void __real_recomp_ls3df_10009890(void) {
+    drawnFlare = quest_flare_count();
+    g_esp += 12;
+}
+
+static unsigned draw_flare(unsigned count) {
+    const uint32_t node = 0x18000;
+    MEM32(node+0x264) = count;
+    g_esp = 0x4000;
+    MEM32(g_esp+4) = node;
+    drawnFlare = 0;
+    __wrap_recomp_ls3df_10009890();
+    assert(g_esp == 0x400c && !quest_flare_count());
+    return drawnFlare;
+}
+
+static void lens_flares(void) {
+    // The sun uses eight sprites. A lamp has only one local glow.
+    display.lens_flare = 1;
+    assert(draw_flare(8) == 8 && draw_flare(1) == 1);
+    display_reset(&display);
+    assert(draw_flare(8) == 0 && draw_flare(1) == 1);
+}
+
 enum { BOX = 0x15000, PAGE = 0x16000, PAGE_MODEL = 0x16200,
        PAGE_TWO = 0x16400, PAGE_THREE = 0x16800,
        ROOM_CHAIR = 0x17000, PROP_CHAIR = 0x17400 };
@@ -975,6 +1000,7 @@ int main(void) {
     state = XR_SESSION_STATE_FOCUSED;
     anchor = identity;
     controls_restore(&display,1,-1);
+    lens_flares();
     newspaper_cuts();
     armory_chair();
     checkpoint_fade();

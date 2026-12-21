@@ -80,14 +80,47 @@ enum TouchMode fam_touch_mode(void) { return mode; }
 int fam_cutscene_playing(void) { return 0; }
 
 enum { BOX = 0x15000, PAGE = 0x16000, PAGE_MODEL = 0x16200,
-       PAGE_TWO = 0x16400, PAGE_THREE = 0x16800 };
+       PAGE_TWO = 0x16400, PAGE_THREE = 0x16800,
+       ROOM_CHAIR = 0x17000, PROP_CHAIR = 0x17400 };
 static const char *boxName, *pageName;
+static const char *propName;
 uint32_t fam_find_frame(const char *name) {
+    if (!strcmp(name,"@zidle02")) return ROOM_CHAIR;
+    if (propName && !strcmp(name,propName)) return PROP_CHAIR;
     if (boxName && !strcmp(name,boxName)) return BOX;
     if (pageName && !strcmp(name,pageName)) return PAGE;
     if (!strcmp(name,"FMVnoviny_slozene4.Base")) return PAGE_TWO;
     if (!strcmp(name,"FMVnoviny_slozene2.Base")) return PAGE_THREE;
     return 0;
+}
+
+static uint32_t roomFlags, propFlags;
+void __real_recomp_ls3df_10062030(void) {
+    roomFlags = MEM32(ROOM_CHAIR+0xac);
+    propFlags = MEM32(PROP_CHAIR+0xac);
+}
+
+static void armory_chair(void) {
+    float camera[16];
+    fam_mat_identity(camera);
+    // In 15c the animated chair is offset from the room chair. 03b
+    // uses a different prop with an uppercase prefix.
+    MEMF(ROOM_CHAIR+0x40) = -1751.159f;
+    MEMF(PROP_CHAIR+0x40) = -1750.893f;
+    const char *names[] = {"fmv@zidle02", "FMV@zidle02", NULL};
+    for (unsigned i=0; i<3; ++i) {
+        propName = names[i];
+        for (unsigned flags=0; flags<4; ++flags) {
+            uint32_t room = 0x6000017c | (flags & 1);
+            uint32_t prop = 0x2000017c | (flags >> 1);
+            MEM32(ROOM_CHAIR+0xac) = room;
+            MEM32(PROP_CHAIR+0xac) = prop;
+            render_cutscene(camera);
+            assert(roomFlags == (i==0 && (prop&1) ? room & ~1u : room));
+            assert(propFlags == prop);
+            assert(MEM32(ROOM_CHAIR+0xac) == room);
+        }
+    }
 }
 
 static void paper_arrivals(const float camera[16]) {
@@ -943,6 +976,7 @@ int main(void) {
     anchor = identity;
     controls_restore(&display,1,-1);
     newspaper_cuts();
+    armory_chair();
     checkpoint_fade();
     blood_effects();
     hit_reactions();

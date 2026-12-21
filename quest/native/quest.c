@@ -1179,7 +1179,15 @@ static void render_cutscene(const float camera[16]) {
                     papers.shot ? "start" : "end",papers.count,camera[12],camera[13],camera[14]);
         last = papers.shot;
     }
+    // In 15c the script hides the counter but leaves Vincenzo's room
+    // chair behind the animated one. Their positions differ, so hide
+    // the room model for the entire draw, even when the prop is offscreen.
+    uint32_t prop = fam_find_frame("fmv@zidle02");
+    uint32_t chair = prop && (MEM32(prop+0xac) & 1) ? fam_find_frame("@zidle02") : 0;
+    if (chair && !(MEM32(chair+0xac) & 1)) chair = 0;
+    if (chair) MEM32(chair+0xac) &= ~1u;
     __real_recomp_ls3df_10062030();
+    if (chair) MEM32(chair+0xac) |= 1;
     newspapers = NULL;
 }
 

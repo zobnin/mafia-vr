@@ -241,6 +241,10 @@ used to flicker because the room and the cutscene each supplied a copy
 with different lighting. When both copies occupy the same spot, the
 renderer draws only the cutscene stool.
 
+In **15-03 You Lucky Bastard! – Vincenzo**, the armory chair stays
+hidden while the cutscene shows Vincenzo on its animated copy. The
+room's own chair returns when the scene ends or you skip it.
+
 When Vincenzo brings the sawn-off shotgun to the counter at Salieri's,
 he can slide past his mark and get stuck by the wall. If that happens,
 he moves back along the counter so the dialogue can continue. The game

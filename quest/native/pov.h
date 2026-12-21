@@ -212,15 +212,14 @@ static inline void walk_velocity(float v[3], const float forward[3], float x, fl
 
 // Keep the model's native length. Place its sight line along the Touch
 // aim ray, compensating for the grip pivot below and to the side of it.
-static inline float held_pose(float out[16], const float pointer[16],
-                              const float item[16], const float end[16]) {
+static inline void held_pose(float out[16], const float pointer[16],
+                             const float item[16], const float end[16]) {
     float d[3];
     for (int j=0; j<3; ++j) d[j] = end[12+j]-item[12+j];
     float x = dot3(d,item), y = dot3(d,item+4);
     memcpy(out, pointer, sizeof(float)*16);
     for (int j=0; j<3; ++j)
         out[12+j] -= x*pointer[j] + y*pointer[4+j];
-    return dot3(d,item+8);
 }
 
 // Use the character heading instead of the orbit camera's delayed yaw.

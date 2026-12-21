@@ -95,17 +95,17 @@ static inline int flare_projection(float out[2][16], XrPosef head, const XrView 
     return 1;
 }
 
-// Both eyes see the same point on the Touch -Z axis. Use the distance
-// from the controller, including the length of the barrel.
-static inline int reticle_center(float xy[2], XrPosef pointer, const XrView *eye, float distance) {
-    if (!(distance > 0) || !isfinite(distance)) return 0;
+// Both eyes see one fixed point along the Touch aim axis. Crossing a
+// collision volume or a gap in a fence must never move that point.
+static const float reticleDistance = 10.f;
+static inline int reticle_center(float xy[2], XrPosef pointer, const XrView *eye) {
     const float projection[16] = {0};
     float m[16];
     eye_projection(m, pointer, eye, projection);
-    float w = m[11]*distance + m[15];
+    float w = m[11]*reticleDistance + m[15];
     if (!(w >= .05f)) return 0;
-    xy[0] = (m[8]*distance + m[12])/w;
-    xy[1] = (m[9]*distance + m[13])/w;
+    xy[0] = (m[8]*reticleDistance + m[12])/w;
+    xy[1] = (m[9]*reticleDistance + m[13])/w;
     return 1;
 }
 

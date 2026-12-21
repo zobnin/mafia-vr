@@ -347,13 +347,15 @@ the windup. Only the bottle is visible during this animation. The game
 controls the release and flight.
 
 Point the right Touch controller to aim independently of your gaze. In
-first person the HUD crosshair marks the first surface or moving target
-along the barrel. Each eye sees the same point at the target's depth.
+first person both eyes see the crosshair 10 m from the controller along
+the barrel. It stays at that distance as you aim across railings or past
+the edge of cover. Shots still travel from the muzzle. When you hold
+the gun to one side, parallax can offset the impact from the crosshair
+on nearer or more distant targets.
 The flash and smoke start at the tracked muzzle, including when firing
 from the moving truck. The smoke then drifts independently of the weapon.
-If the path is clear, the marker sits at the weapon's maximum range.
 The compact crosshair stays level with the horizon as you tilt your head
-or roll your wrist. Its size stays constant at different distances.
+or roll your wrist.
 The gap between its strokes follows the game's spread. The sight
 can move off-screen. Press the right trigger to fire. If tracking is
 unavailable, the held model stays in view at the lower right.
@@ -393,7 +395,7 @@ the regular controls, audio and graphics preferences unchanged.
   snap angle of 15°, 30°, 45° (default), 60° or 90°. Return the right stick
   to centre between turns. Choose **Smooth** for continuous turning.
   Push the stick further left or right to turn faster, up to 120° per second.
-* **Crosshair** starts on. Turning it off hides both the depth-aware VR
+* **Crosshair** starts on. Turning it off hides both the fixed-distance VR
   crosshair and the original HUD sight. Controller aiming stays active.
 
 The game saves these settings in `userdata/quest-display.cfg`. It reads
@@ -541,8 +543,7 @@ The `[axes]` entries record game input values. The `[snap]` and `[smooth]`
 entries show the angle applied and the resulting heading. The `[ray]`
 entries record the actual in-game shot vectors. For single projectiles,
 `[ray] queued` gives the segment length from the muzzle before moving
-objects are tested. `[sight]` reports the target depth from the controller,
-the muzzle offset and the weapon range. For a shot with a visible
-crosshair it also reports the centre and the projected shot's offset in
-pixels for each eye at that depth. Spread can move shots off centre.
+objects are tested. For a shot with a visible crosshair, `[sight]` reports
+the centre and the projected shot's offset in pixels for each eye at the
+10 m sight distance. Spread can move shots off centre.
 The app consumes the file once. An ordinary launch ignores these files.

@@ -68,8 +68,8 @@ static CrouchView crouch;
 static Dashboard dash;
 static FadeSkip skip;
 static int frameFade;
-static int reticleVisible;
-static float reticleGap, reticleDepth;
+static int trackedGun;
+static float reticleGap;
 // Snapshot the source at impact. A later head turn changes its bearing,
 // but walking away or a moving attacker must not drag the cue along.
 static struct {
@@ -851,8 +851,8 @@ static int begin(int movie) {
         anchored = 0;
         swing = (Swing){0};
     }
-    reticleVisible = 0;
-    reticleDepth = 0;
+    trackedGun = 0;
+    reticleGap = 0;
     testShot = 0;
     dash.ready = 0;
     input();
@@ -1408,7 +1408,6 @@ void __wrap_recomp_game_005FB060(void) {
         float spread;
         memcpy(&spread, hle_ptr(hud + 0x423c), sizeof spread);
         reticleGap = fminf(14.f, fmaxf(4.f, spread * 4.5f));
-        reticleVisible = 1;
     }
     MEM32(flags) &= ~hidden;
     hudFlags = stereo ? MEM32(flags) : 0;
@@ -1417,55 +1416,6 @@ void __wrap_recomp_game_005FB060(void) {
     if (hideSpawnCar) MEM32(fade) = color;
     hudFlags = 0;
     MEM32(flags) |= hidden;
-}
-
-// Game 1.2 limits each shot to the first static hit (0x5a8ccd), then
-// checks moving objects along the surviving segment (0x5a9357). Use the
-// same collision queries without spawning a bullet or sampling spread.
-static float sight_distance(uint32_t player, const float aim[16], float barrel) {
-    uint32_t saved = g_ecx;
-    g_ecx = player + 0x480;
-    uint32_t weapon = hle_call_guest(0x607b80,0,NULL);
-    g_ecx = saved;
-    if (!weapon) return 0;
-    float range;
-    memcpy(&range,hle_ptr(weapon+0x74),sizeof range); // 0x585644
-    if (!(range > 0) || !isfinite(range)) return 0;
-
-    uint32_t mark = hle_scratch_mark();
-    uint32_t from = hle_scratch(3*sizeof(float)), dir = hle_scratch(3*sizeof(float));
-    uint32_t hit = hle_scratch(3*sizeof(float));
-    float *start=hle_ptr(from), *segment=hle_ptr(dir), *point=hle_ptr(hit);
-    for (int i=0; i<3; ++i) {
-        start[i]=aim[12+i]+barrel*aim[8+i];
-        segment[i]=range*aim[8+i];
-    }
-    const uint32_t collision=0x647f48;
-    g_ecx=collision;
-    uint32_t wall=hle_call_guest(0x5c74d0,5,(uint32_t[]){from,dir,hit,0,0x600000});
-    if (wall)
-        for (int i=0; i<3; ++i) segment[i]=point[i]-start[i];
-
-    // Exclude the shooter's own volumes as at 0x5a92e1. The engine's
-    // filter is shared, so restore even an existing exclusion list.
-    uint32_t filter[4];
-    memcpy(filter,hle_ptr(collision+0x2b0),sizeof filter);
-    uint32_t volumes=MEM32(player+0x688), count=MEM32(player+0x690);
-    hle_call_guest(0x5c3d60,3,(uint32_t[]){volumes,count,0});
-    uint32_t moving=hle_call_guest(0x5c8440,5,(uint32_t[]){from,dir,hit,0,1});
-    memcpy(hle_ptr(collision+0x2b0),filter,sizeof filter);
-    g_ecx=saved;
-    if (moving)
-        for (int i=0; i<3; ++i) segment[i]=point[i]-start[i];
-    float distance=barrel+dot3(segment,aim+8);
-    hle_scratch_release(mark);
-    if (test) {
-        static unsigned frames;
-        if (testShot || frames++ % 72 == 0)
-            fprintf(stderr,"[sight] %s depth %.3f m, muzzle %.3f m, range %.1f m\n",
-                    moving ? "dynamic" : wall ? "static" : "clear",distance,barrel,range);
-    }
-    return distance;
 }
 
 // Rotate only the four strokes about their projected centre. gl_PointCoord
@@ -1524,7 +1474,7 @@ static void check_reticle(XrPosef pointer, const float center[4]) {
         return;
     }
     for (int i=0;i<3;i++) d[i]=aim[12+i]-testRay[i];
-    float t=(reticleDepth+dot3(d,aim+8))/forward;
+    float t=(reticleDistance+dot3(d,aim+8))/forward;
     for (int i=0;i<3;i++) d[i]=testRay[i]-testCamera[12+i]+t*ray[i];
     for (int i=0;i<3;i++) localPoint[i]=dot3(testCamera+4*i,d);
     for (int eye=0;eye<2;eye++) {
@@ -1560,7 +1510,7 @@ static void draw_reticle(void) {
     float pos[4], up[4];
     XrPosef origin=tracking_origin();
     for (int i=0; i<2; ++i) {
-        if (!reticle_center(pos+2*i, pointer, &views[i], reticleDepth)) return;
+        if (!reticle_center(pos+2*i, pointer, &views[i])) return;
         reticle_up(up+2*i,origin,&views[i]);
     }
     if (testShot) check_reticle(pointer,pos);
@@ -1665,7 +1615,7 @@ static void draw_overlays(void) {
     int playing = touch_playing(mode);
     unsigned fps = playing ? frame_rate(&rate,SDL_GetTicks()) : 0;
     if (!playing) rate = (FrameRate){0};
-    int sight = reticleVisible && quest_first_person();
+    int sight = trackedGun && reticleGap > 0 && quest_first_person();
     int hurt = damageScreen[2] > 0 && frameFade < 128 && !door.opacity && quest_first_person();
     if (frameFade || door.opacity > 0) fps = 0;
     if (!sight && !menu && !fps && !door.opacity && !hurt) return;
@@ -1763,7 +1713,6 @@ static void dirty_children(uint32_t root) {
 typedef struct {
     uint32_t root;
     float saved[16];
-    float barrel;
 } HeldModel;
 
 static HeldModel place_model(uint32_t root, uint32_t end, const float pointer[16]) {
@@ -1773,7 +1722,7 @@ static HeldModel place_model(uint32_t root, uint32_t end, const float pointer[16
     if (end) {
         float node[16];
         frame_matrix(end, node);
-        model.barrel = held_pose(moved, pointer, model.saved, node);
+        held_pose(moved, pointer, model.saved, node);
         pointer = moved;
     }
     memcpy(hle_ptr(root+0x10), pointer, sizeof model.saved);
@@ -2136,8 +2085,7 @@ void __wrap_recomp_ls3df_10062030(void) {
                 }
                 animate_item(player,root,actor,adjusted,pointer);
                 item = place_model(root,MEM32(player+0x210),pointer);
-                if (valid && display.crosshair && equipped(player))
-                    reticleDepth = sight_distance(player,pointer,item.barrel);
+                trackedGun = valid && equipped(player);
             }
         } else if (fam_car_glance() || rear_glance(adjusted,base))
             hidden = model;

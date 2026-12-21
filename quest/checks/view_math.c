@@ -957,7 +957,7 @@ int main(void) {
     memcpy(item, world, sizeof item);
     memcpy(end, world, sizeof end);
     end[12]+=.5f; end[13]+=.08f;
-    equal(held_pose(held,camera,item,end),.5f);
+    held_pose(held,camera,item,end);
     for (int i=0; i<3; i++) {
         equal(held[12+i]+held[4+i]*.08f+held[8+i]*.5f,camera[12+i]+.5f*camera[8+i]);
     }
@@ -992,42 +992,47 @@ int main(void) {
     equal(left-ndc(m,0,0,2,0), .032f);
     equal(farLeft-ndc(m,0,0,8,0), .008f);
 
-    // Asymmetric eyes must agree on one point in tracking space.
+    // Both eyes must converge 10 m along the Touch axis, regardless of
+    // the weapon's reach or the surface behind the sight.
     float l[2], r[2];
     eye.pose.position.x = -.032f;
-    assert(reticle_center(l,center,&eye,5));
+    assert(reticle_center(l,center,&eye));
     eye.pose.position.x = .032f;
-    assert(reticle_center(r,center,&eye,5));
-    equal(l[0]-r[0],.064f/5);
+    assert(reticle_center(r,center,&eye));
+    equal(l[0]-r[0],.064f/10);
     equal(l[1],r[1]);
     XrPosef pointer = center;
     pointer.position.x = .25f;
     pointer.position.y = .1f;
-    assert(reticle_center(l,pointer,&eye,5));
-    equal(l[0]-r[0],.25f/5);
-    equal(l[1]-r[1],.1f/4);
+    assert(reticle_center(l,pointer,&eye));
+    equal(l[0]-r[0],.25f/10);
+    equal(l[1]-r[1],.1f/8);
     eye.pose = yaw_origin(center,.3f);
-    assert(reticle_center(r,pointer,&eye,5));
+    assert(reticle_center(r,pointer,&eye));
     assert(r[0] > l[0]);
     pointer = yaw_origin(center,3.14159265f);
-    assert(!reticle_center(l,pointer,&eye,5));
-    assert(!reticle_center(l,center,&eye,0));
-    assert(!reticle_center(l,center,&eye,NAN));
+    assert(!reticle_center(l,pointer,&eye));
 
-    // Project the world hit independently, with an offset and pitched
-    // controller, asymmetric frustum and both eye positions.
-    const float distances[] = {.3f, 2.f, 5.f, 10.f, 20.f, 90.f};
+    // Independently project the shot from different muzzle positions
+    // with an offset and pitched controller and asymmetric frusta.
+    const float barrels[] = {.12f, .3f, .75f};
     float gun[16];
     const float unit[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
     tracked_camera(gun,unit,center,rightHand);
     for (int side=-1; side<=1; side+=2) {
         eye.pose.position.x=side*.031f;
         eye_projection(m,center,&eye,proj);
-        for (unsigned k=0; k<sizeof distances/sizeof distances[0]; ++k) {
-            float d=distances[k], hit[3];
-            for (int i=0;i<3;i++) hit[i]=gun[12+i]+d*gun[8+i];
-            assert(reticle_center(l,rightHand,&eye,d));
-            for (int i=0;i<2;i++) equal(l[i],ndc(m,hit[0],hit[1],hit[2],i));
+        assert(reticle_center(l,rightHand,&eye));
+        for (unsigned k=0; k<sizeof barrels/sizeof barrels[0]; ++k) {
+            float barrel=barrels[k], point[3];
+            memcpy(end,unit,sizeof end);
+            end[12]=.02f; end[13]=.08f; end[14]=barrel;
+            held_pose(held,gun,unit,end);
+            for (int i=0;i<3;i++) {
+                float muzzle=held[12+i]+end[12]*held[i]+end[13]*held[4+i]+barrel*held[8+i];
+                point[i]=muzzle+(10.f-barrel)*held[8+i];
+            }
+            for (int i=0;i<2;i++) equal(l[i],ndc(m,point[0],point[1],point[2],i));
         }
     }
     // A world-horizontal edge through the sight stays parallel to its
@@ -1045,8 +1050,8 @@ int main(void) {
         // Rolling the controller alone cannot shift the point of aim.
         pointer=center;
         pointer.orientation=eye.pose.orientation;
-        assert(reticle_center(l,pointer,&eye,7));
-        assert(reticle_center(r,center,&eye,7));
+        assert(reticle_center(l,pointer,&eye));
+        assert(reticle_center(r,center,&eye));
         equal(l[0],r[0]); equal(l[1],r[1]);
     }
     eye.pose.orientation=(XrQuaternionf){sqrtf(.5f),0,0,sqrtf(.5f)};

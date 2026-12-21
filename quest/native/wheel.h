@@ -68,6 +68,36 @@ static inline int wheel_fit(WheelFit *fit, const uint8_t *data, unsigned stride,
 
 enum WheelKind { VOLANT, FMV_VOLANT, FMV_VOLANT2, WHEEL_COUNT };
 
+// A few stock wheels (Phantom, Bugatti) mirror the UVs on the back.
+// Leave the card intact and accept it for hand placement only if both
+// sides independently describe the same square.
+static inline int wheel_flat_fit(WheelFit *fit, const uint8_t *data, unsigned stride,
+                                 unsigned count, const uint16_t *idx, unsigned n) {
+    WheelFit back;
+    if (n!=12 || !wheel_fit(fit,data,stride,count,idx,6) ||
+        !wheel_fit(&back,data,stride,count,idx+6,6)) return 0;
+    for (int i=0; i<16; ++i)
+        if (!(fabsf(fit->local[i]-back.local[i]) < .002f)) return 0;
+    return 1;
+}
+
+#define CADILLAC_SCALE .94f
+#define CADILLAC_DEPTH (-.05f)
+
+// Centreline of the tube, in SWHEEL coordinates. The two Torus01 props
+// span .825..1, the thin Cadillac tube .904..1 before scaling. Stock
+// 2CVOL textures have the grip about 59 pixels from the centre of 128.
+static inline void wheel_rim(float rim[16], const WheelFit *fit, enum WheelKind kind, int flat) {
+    int thin = !flat && kind==FMV_VOLANT2;
+    float radius = flat ? .925f : thin ? .952f*CADILLAC_SCALE : .9125f;
+    memcpy(rim,fit->local,sizeof fit->local);
+    for (int j=0; j<3; ++j) {
+        rim[j] *= radius;
+        rim[4+j] *= radius;
+        if (thin) rim[12+j] += CADILLAC_DEPTH*rim[8+j];
+    }
+}
+
 // Names are the base vehicle names in vehicles.bin, independent of paint
 // or mission-specific instance names. Match the actual prop references in
 // dif01b/dif15g (taxi, ForAfo), difi03 (blackha), dif06d/dif09e (Cad, TruckB).

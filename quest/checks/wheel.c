@@ -20,10 +20,25 @@ static void check_fit(int mirror) {
     assert(fabsf(f.local[14]+.44f)<1e-6f);
     assert(f.local[10]>.18f && f.local[9]>0);
     assert(fabsf(f.light[1]-160.f/255)<1e-6f);
+    float rim[16];
+    wheel_rim(rim,&f,VOLANT,0);
+    assert(fabsf(rim[0]-.19f*.9125f)<1e-6f && rim[14]==f.local[14]);
+    wheel_rim(rim,&f,FMV_VOLANT2,0);
+    assert(fabsf(rim[0]-.19f*.952f*.94f)<1e-6f);
+    for (int i=0; i<3; ++i)
+        assert(fabsf(rim[12+i]-f.local[12+i]+.05f*f.local[8+i])<1e-6f);
     assert(wheel_fit(&f,p,sizeof data[0],4,idx,6));
     assert(!wheel_fit(&f,p,sizeof data[0],7,idx,12));
     assert(!wheel_fit(&f,p,sizeof data[0],8,idx,9));
+    for (int i=4; i<8; ++i) data[i].corner.uv[0]=1-data[i].corner.uv[0];
+    assert(!wheel_fit(&f,p,sizeof data[0],8,idx,12));
+    assert(wheel_flat_fit(&f,p,sizeof data[0],8,idx,12));
+    wheel_rim(rim,&f,FMV_VOLANT2,1);
+    assert(fabsf(rim[0]-.19f*.925f)<1e-6f && rim[14]==f.local[14]);
+    assert(!wheel_flat_fit(&f,p,sizeof data[0],7,idx,12));
     data[7].corner.xyz[2]+=.02f;
+    assert(!wheel_flat_fit(&f,p,sizeof data[0],8,idx,12));
+    for (int i=4; i<8; ++i) data[i].corner.uv[0]=1-data[i].corner.uv[0];
     assert(!wheel_fit(&f,p,sizeof data[0],8,idx,12));
     data[0].corner.uv[0]=.27f;
     assert(!wheel_fit(&f,p,sizeof data[0],8,idx,6));

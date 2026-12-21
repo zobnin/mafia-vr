@@ -259,8 +259,13 @@ For flat steering wheels the cockpit renderer reads the cutscene
 props and their textures from the installed game. The taxi uses `volant`,
 the Blackhawk uses `FMVvolant` and the Cadillac roadster uses `FMVvolant2`.
 Other cars use a similar style based on the vehicle family. Each prop
-follows the animated wheel and keeps the car's steering column and
-driver's hands. Other views and unrecognised meshes keep the stock model.
+follows the animated wheel and keeps the car's steering column.
+Other views and unrecognised meshes keep the stock model.
+
+In the cockpit Tommy's hands follow the size, tilt and position of the
+rim, including on flat wheels with a mirrored back. The renderer adjusts
+his elbows and wrists for the driving pose only. Shooting, entering and
+leaving a car, exterior views and cutscenes keep their original animations.
 
 Click the right stick once for the second chase view. Further clicks
 cycle through the remaining stock views and back to the cabin. Grips let
@@ -437,6 +442,9 @@ cc -std=c11 $(pkg-config --cflags sdl2) quest/checks/controls.c -lm -o build/que
 build/quest/check-controls
 cc -std=c11 quest/checks/wheel.c -lm -o build/quest/check-wheel
 build/quest/check-wheel
+cc -std=c11 -O2 -fno-strict-aliasing -Ithird_party/pcrecomp/recomp32 -Ithird_party/pcrecomp/win32hle \
+    quest/checks/grip.c quest/native/grip.c -lm -o build/quest/check-grip
+build/quest/check-grip
 cc -std=c11 quest/checks/display.c -lm -o build/quest/check-display
 build/quest/check-display
 cc -std=c11 -O2 -fno-strict-aliasing -Ithird_party/pcrecomp/recomp32 -Ithird_party/pcrecomp/win32hle \

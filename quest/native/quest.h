@@ -14,7 +14,7 @@ int quest_view_matrices(float m[2][16], const float *projection, int inset);
 int quest_view_uniforms(int matrix, int mode, const float *projection, int inset);
 uint32_t quest_hud_flags(void);
 int quest_dashboard(void);
-void quest_select_wheel(const char *family);
+const float *quest_select_wheel(const char *family, uint32_t node);
 int quest_fade_uniforms(int matrix, const void *vertices, unsigned width, unsigned height);
 uint32_t quest_flare_count(void);
 int quest_flare_uniforms(int matrix, const void *vertices, const float projection[16],

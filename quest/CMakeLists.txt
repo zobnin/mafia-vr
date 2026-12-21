@@ -58,7 +58,7 @@ file(GLOB hle CONFIGURE_DEPENDS "${pc}/win32hle/*.c")
 list(FILTER hle EXCLUDE REGEX "_selftest.c$")
 file(GLOB runtime CONFIGURE_DEPENDS "${root}/runtime/*.c")
 add_library(main SHARED ${runtime} ${hle} native/quest.c native/wheel.c native/display.c native/armory.c native/glass.c
-    native/haptics.c)
+    native/grip.c native/haptics.c)
 foreach(t main guest)
     target_compile_definitions(${t} PRIVATE RECOMP_MEM_BASE=0x1000000000ull)
     target_include_directories(${t} PRIVATE ${pc}/recomp32 ${pc}/win32hle ${root}/runtime)

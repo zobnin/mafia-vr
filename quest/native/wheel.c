@@ -17,12 +17,23 @@ static const char *const models[] = {
 typedef struct { GLuint vao; GLsizei count; GLint unit; int tried; } Prop;
 static Prop props[WHEEL_COUNT];
 
-void quest_select_wheel(const char *family) {
+// The card first becomes available at DrawIndexedPrimitive. Keep only
+// its local fit. The pose always uses this frame's animated SWHEEL.
+static float rim[16];
+
+const float *quest_select_wheel(const char *family, uint32_t node) {
     static char last[32];
-    if (!strncmp(last,family,sizeof last)) return;
+    static uint32_t lastNode, lastMesh;
+    uint32_t mesh=MEM32(node+0x1e0);
+    if (node==lastNode && mesh==lastMesh && !strncmp(last,family,sizeof last))
+        return rim[15] ? rim : NULL;
+    lastNode=node;
+    lastMesh=mesh;
+    rim[15]=0;
     memcpy(last,family,sizeof last);
     selected = wheel_kind(family);
     fprintf(stderr,"[wheel] %.32s -> %s\n",family,models[selected]);
+    return NULL;
 }
 
 // Read through the running game's own rw_data.dll mounts on the game thread.
@@ -160,8 +171,8 @@ static void init_wheel(Prop *prop, enum WheelKind kind) {
     if (kind == FMV_VOLANT2) {
         for (unsigned i=0; i<mesh->nv; ++i) {
             float *pos=mesh->vertices[i].p;
-            for (int j=0; j<3; ++j) pos[j]*=.94f;
-            pos[2]-=.05f;
+            for (int j=0; j<3; ++j) pos[j]*=CADILLAC_SCALE;
+            pos[2]+=CADILLAC_DEPTH;
         }
     }
     prop->unit = 8+atlas;
@@ -198,9 +209,15 @@ int quest_draw_wheel(const void *vertices, unsigned stride, unsigned count,
                      const void *indices, unsigned n, const float worldView[16],
                      const float view[16], const float projection[16], unsigned previous, int cull) {
     WheelFit fit;
-    if (projection[11] <= .5f || !wheel_fit(&fit,vertices,stride,count,indices,n)) return 0;
+    if (projection[11] <= .5f) return 0;
+    if (!wheel_fit(&fit,vertices,stride,count,indices,n)) {
+        if (wheel_flat_fit(&fit,vertices,stride,count,indices,n))
+            wheel_rim(rim,&fit,selected,1);
+        return 0;
+    }
     Prop *prop=&props[selected];
     if (!prop->tried) init_wheel(prop,selected);
+    wheel_rim(rim,&fit,selected,!prop->vao);
     if (!prop->vao) return 0;
     WheelDraw d={.prop=*prop,.previous=previous,.cull=cull,.up={view[1],view[5],view[9]}};
     memcpy(d.light,fit.light,sizeof d.light);

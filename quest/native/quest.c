@@ -26,6 +26,7 @@
 #include "pov.h"
 #include "item_motion.h"
 #include "dashboard.h"
+#include "grip.h"
 
 static XrInstance instance;
 static XrSession session;
@@ -2116,6 +2117,7 @@ void __wrap_recomp_ls3df_10062030(void) {
     }
     float chassis[16], wheel[16];
     CabinGlass glass = {.chassis=chassis};
+    DriverGrip grip = {0};
     if (model && MEM32(player_game()+0x5c) == CHASE_VIEW) {
         uint32_t car = MEM32(player_game()+0x58);
         const char *family = hle_ptr(car+0x218c);
@@ -2129,9 +2131,21 @@ void __wrap_recomp_ls3df_10062030(void) {
         if (sw && MEM32(sw+0x110) == 1) {
             // 0x41e361 compares this 32-byte name to vehicles.bin. Scene
             // instance names like TomyhoAuto do not identify a model.
-            quest_select_wheel(*testVehicle ? testVehicle : family);
+            const float *rim=quest_select_wheel(*testVehicle ? testVehicle : family,sw);
             frame_matrix(sw,wheel);
             steering = wheel;
+            if (rim && !hidden)
+                driver_grip(&grip,MEM32(player_game()+0xe4),actor,wheel,rim);
+            if (test && grip.skin && calls % 180 == 1) {
+                float shift[2];
+                for (int i=0; i<2; ++i) {
+                    const float *hand=hle_ptr(grip.joint[i][2]+0x1c4);
+                    float d[3];
+                    for (int j=0; j<3; ++j) d[j]=hand[12+j]-grip.saved[i][2][12+j];
+                    shift[i]=1000.f*sqrtf(dot3(d,d));
+                }
+                fprintf(stderr,"[grip] %.32s wrist correction %.1f %.1f mm\n",family,shift[0],shift[1]);
+            }
         }
         dash_place(&dash,base,chassis,adjusted,steering,family);
     }
@@ -2150,6 +2164,7 @@ void __wrap_recomp_ls3df_10062030(void) {
     spriteCamera = cutscene ? original : base;
     if (cutscene) render_cutscene(original);
     else __real_recomp_ls3df_10062030();
+    restore_grip(&grip);
     spriteCamera = NULL;
     for (unsigned i=0;i<fade.count;i++) visual_alpha(fade.node[i],fade.alpha[i]);
     memcpy(hle_ptr(0x100bfcf0), &detail, sizeof detail);

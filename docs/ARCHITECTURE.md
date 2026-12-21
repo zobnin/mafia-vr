@@ -36,7 +36,12 @@ it for AArch64, and answers the Windows and DirectX calls natively.
   the port uses whatever GPU driver the firmware's SDL2 uses.
 - **DirectInput 8:** keyboard and mouse from SDL. On handhelds, PortMaster's
   gptokeyb turns the controller into keys and mouse movement (`familia.gptk`).
-- **DirectSound 8:** a software mixer on SDL audio, with 3D positioning.
+- **DirectSound 8** uses a software mixer on SDL audio. The 3D layer handles
+  position, distance, sound cones and Doppler, and publishes deferred changes
+  together. The mixer interpolates PCM for both game buffers and movie streams.
+  LS3D places several engine loops at the same point. World-space loops with
+  identical coordinates share a gain limit, preserving their relative levels.
+  A stereo limiter with 64 frames of lookahead catches peaks in the final mix.
 - **Videos** (`movie.c`): Game.exe's video player function is replaced. The AVI
   (Indeo 5 + MS ADPCM) and Bink files are decoded with a minimal FFmpeg build and
   drawn letterboxed as in the original.

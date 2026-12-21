@@ -9,11 +9,10 @@
  * objects (win32hle's own QueryInterface returns the same object for any IID,
  * which would send 3D calls into 2D slots). EAX (IKsPropertySet) is refused.
  *
- * 3D model: DirectSound's inverse-distance rolloff between min and max
- * distance, and a pan from the source direction along the listener's right
- * vector; applied as volume/pan on the underlying buffer, combined with the
- * volume the game set itself. Doppler and cones are not modelled.
+ * Keep app parameters separate from effective gains and pitch. Deferred
+ * listener and source updates reach the mixer in a single transaction.
  */
+#include <stddef.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,14 +32,28 @@ FAM_DEFINE_IFACE(DSL, IDirectSound3DListener, IDIRECTSOUND3DLISTENER)
 #define DS3DMODE_HEADRELATIVE 1u
 #define DS3DMODE_DISABLE 2u
 
+/* Match the guest DS3DBUFFER and DS3DLISTENER layouts, including dwSize. */
 typedef struct {
-    uint32_t buf;              /* win32hle buffer object */
-    uint32_t obj3d;            /* our 3D interface object (0 until queried) */
-    int app_volume, app_pan;   /* what the game itself set */
-    int is3d;
-    float pos[3], minD, maxD;
+    uint32_t size;
+    float pos[3], velocity[3];
+    uint32_t angles[2];
+    float cone[3];
+    int32_t outside_volume;
+    float minD, maxD;
     uint32_t mode;
-    int playing;               /* in g_play[] */
+} source_params;
+typedef struct {
+    uint32_t size;
+    float pos[3], velocity[3], front[3], top[3];
+    float dist_factor, rolloff, doppler;
+} listener_params;
+_Static_assert(sizeof(source_params) == 64 && sizeof(listener_params) == 64, "DirectSound 3D ABI");
+
+typedef struct {
+    uint32_t buf, obj3d;
+    int app_volume, app_pan;
+    int is3d, playing;
+    source_params current, pending; /* pending.size is zero until a deferred write */
 } sbuf;
 
 /* Indexed by win32hle's buffer slot (stored at object +8), same capacity as
@@ -50,10 +63,13 @@ typedef struct {
 static sbuf g_b[MAXB];
 static uint16_t g_play[MAXB];
 static int g_nplay;
-int hle_dsound_is_playing(uint32_t self);
-int hle_dsound_alive(uint32_t self);
-static struct { float pos[3], front[3], top[3], rolloff, dist_factor; uint32_t obj; } g_l = {
-    {0, 0, 0}, {0, 0, 1}, {0, 1, 0}, 1.f, 1.f, 0 };
+static listener_params g_l = {
+    .size = sizeof(listener_params), .front = {0, 0, 1}, .top = {0, 1, 0},
+    .dist_factor = 1.f, .rolloff = 1.f, .doppler = 1.f
+};
+static listener_params pending_listener;
+static uint32_t listener_obj;
+static int sources_pending;
 
 /* win32hle shims by name. hle_resolve is a linear strcmp search over every
  * registered shim; positional-sound updates call this constantly, so each
@@ -68,7 +84,6 @@ static uint32_t shim(const char *name) {
     if (n < 32) { cache[n].name = name; cache[n].va = v; n++; }
     return v;
 }
-static void call2(const char *name, uint32_t obj, uint32_t a) { uint32_t args[2] = { obj, a }; hle_call_guest(shim(name), 2, args); }
 
 static sbuf *find(uint32_t buf) {
     uint32_t slot = buf ? MEM32(buf + 8) : MAXB;
@@ -93,41 +108,90 @@ static sbuf *track(uint32_t buf, int is3d) {
     s = &g_b[slot];
     if (s->buf) play_remove(s);               /* a stale entry for a freed object */
     memset(s, 0, sizeof *s);
-    s->buf = buf; s->is3d = is3d; s->minD = 1.f; s->maxD = 1e9f; s->mode = DS3DMODE_NORMAL;
+    s->buf = buf;
+    s->is3d = is3d;
+    s->current = (source_params){
+        .size = sizeof(source_params), .angles = {360, 360}, .cone = {0, 0, 1},
+        .minD = 1.f, .maxD = 1e9f, .mode = DS3DMODE_NORMAL
+    };
     return s;
 }
 
-/* recompute volume/pan for one buffer */
-static void spatialize(sbuf *s) {
-    int vol = s->app_volume, pan = s->app_pan;
-    if (s->is3d && s->mode != DS3DMODE_DISABLE) {
-        float d[3];
-        for (int i = 0; i < 3; i++) d[i] = s->mode == DS3DMODE_HEADRELATIVE ? s->pos[i] : s->pos[i] - g_l.pos[i];
-        float dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) * g_l.dist_factor;
-        float de = dist > s->maxD ? s->maxD : dist;
-        float g = de <= s->minD ? 1.f : s->minD / (s->minD + g_l.rolloff * (de - s->minD));
-        int att = g <= 1e-5f ? -10000 : (int)(2000.f * log10f(g));
-        vol = vol + att < -10000 ? -10000 : vol + att;
-        /* right = top x front (DirectSound is left-handed) */
-        const float *t = g_l.top, *f = g_l.front;
-        float r[3] = { t[1] * f[2] - t[2] * f[1], t[2] * f[0] - t[0] * f[2], t[0] * f[1] - t[1] * f[0] };
-        float rl = sqrtf(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
-        float side = 0.f;
-        if (s->mode == DS3DMODE_HEADRELATIVE) side = dist > 1e-4f ? d[0] / (dist / g_l.dist_factor) : 0.f;
-        else if (rl > 0 && dist > 1e-4f) side = (d[0] * r[0] + d[1] * r[1] + d[2] * r[2]) / (rl * dist / g_l.dist_factor);
-        pan += (int)(side * 3000.f);
-        if (pan < -10000) pan = -10000; if (pan > 10000) pan = 10000;
+static float dot(const float *a, const float *b) {
+    return a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+}
+static float clamp(float x, float lo, float hi) {
+    return fminf(hi, fmaxf(lo, x));
+}
+static int cone_volume(const source_params *p, const float *dir) {
+    if (p->angles[0] == 360 || !p->outside_volume) return 0;
+    float length = sqrtf(dot(p->cone, p->cone));
+    if (!(length > 0)) return 0;
+    /* dir points away from the listener. Cone angles are full apertures. */
+    float cosine = clamp(-dot(p->cone, dir) / length, -1, 1);
+    float angle = acosf(cosine) * (360.f / 3.14159265f);
+    if (angle <= p->angles[0]) return 0;
+    if (angle >= p->angles[1]) return p->outside_volume;
+    return (int)(p->outside_volume * (angle - p->angles[0]) / (p->angles[1] - p->angles[0]));
+}
+
+static hle_dsound_params spatial_params(const sbuf *s) {
+    const source_params *p = &s->current;
+    hle_dsound_params out = {s->buf, s->app_volume, s->app_pan, 1.f, NULL};
+    if (!s->is3d || p->mode == DS3DMODE_DISABLE) return out;
+    int relative = p->mode == DS3DMODE_HEADRELATIVE;
+    if (!relative) out.position = p->pos;
+    float dir[3];
+    for (int i = 0; i < 3; i++) dir[i] = relative ? p->pos[i] : p->pos[i] - g_l.pos[i];
+    float dist = sqrtf(dot(dir, dir));
+    if (dist < 1e-5f || !isfinite(dist)) return out;
+    for (int i = 0; i < 3; i++) dir[i] /= dist;
+
+    /* Positions and distances share world units. The distance factor converts
+     * velocities to metres per second for the Doppler calculation below. */
+    float extra = fminf(dist, p->maxD) - p->minD;
+    if (extra > 0) {
+        float gain = p->minD / (p->minD + g_l.rolloff * extra);
+        out.volume += gain > 1e-5f ? (int)(2000.f * log10f(gain)) : -10000;
     }
-    call2("IDirectSoundBuffer::SetVolume", s->buf, (uint32_t)vol);
-    call2("IDirectSoundBuffer::SetPan", s->buf, (uint32_t)pan);
+    out.volume += cone_volume(p, dir);
+    if (out.volume < -10000) out.volume = -10000;
+
+    float side = dir[0];
+    if (!relative) {
+        const float *t = g_l.top, *f = g_l.front;
+        float right[3] = {t[1]*f[2] - t[2]*f[1], t[2]*f[0] - t[0]*f[2], t[0]*f[1] - t[1]*f[0]};
+        float length = sqrtf(dot(right, right));
+        side = length > 0 ? dot(dir, right) / length : 0.f;
+    }
+    out.pan = (int)clamp(out.pan + side * 3000.f, -10000, 10000);
+
+    if (g_l.doppler > 0) {
+        float scale = g_l.dist_factor * g_l.doppler;
+        float listener = relative ? 0.f : dot(g_l.velocity, dir) * scale;
+        float source = dot(p->velocity, dir) * scale;
+        /* Bound discontinuous velocities (e.g. teleports) near the speed of sound. */
+        out.pitch = clamp((343.f + clamp(listener, -340, 340)) /
+                          (343.f + clamp(source, -340, 340)), 0.5f, 2.f);
+    }
+    return out;
+}
+static void spatialize(sbuf *s) {
+    hle_dsound_params p = spatial_params(s);
+    hle_dsound_apply(&p, 1);
 }
 static void spatialize_all(void) {
+    static hle_dsound_params batch[MAXB];
     for (int i = 0; i < g_nplay; ) {
         sbuf *s = &g_b[g_play[i]];
-        if (!s->buf || !hle_dsound_is_playing(s->buf)) { s->playing = 0; g_play[i] = g_play[--g_nplay]; continue; }
-        spatialize(s);
-        i++;
+        if (!s->buf || !hle_dsound_is_playing(s->buf)) {
+            s->playing = 0;
+            g_play[i] = g_play[--g_nplay];
+            continue;
+        }
+        batch[i++] = spatial_params(s);
     }
+    hle_dsound_apply(batch, g_nplay);
 }
 
 /* ---- forwarding: jump into win32hle's shim with the guest stack as is ---- */
@@ -183,7 +247,18 @@ static void f_ds_DuplicateSoundBuffer8(void) {        /* (this, src, out**) */
     uint32_t a[3] = { A32(0), A32(1), A32(2) };
     uint32_t r = hle_call_guest(shim("IDirectSound::DuplicateSoundBuffer"), 3, a);
     if (r != DS_OK) fprintf(stderr, "[dsound8] DuplicateSoundBuffer(0x%08X) -> %08X\n", A32(1), r);
-    if (r == DS_OK && MEM32(A32(2))) { sbuf *src = find(A32(1)); adopt_buffer(MEM32(A32(2)), src ? src->is3d : 0); }
+    if (r == DS_OK && MEM32(A32(2))) {
+        sbuf *src = find(A32(1));
+        uint32_t copy = MEM32(A32(2));
+        adopt_buffer(copy, src ? src->is3d : 0);
+        if (src) {
+            sbuf *dst = find(copy);
+            dst->app_volume = src->app_volume;
+            dst->app_pan = src->app_pan;
+            dst->current = src->current;
+            dst->pending = src->pending;
+        }
+    }
     RET(r, 3);
 }
 /* GetCaps: win32hle reports mixing voices but no 3D voices. LS3D sizes its 3D
@@ -205,15 +280,13 @@ static void f_ds_VerifyCertification(void) { if (A32(1)) MEM32(A32(1)) = 0; RET(
 /* buffers */
 static const uint32_t IID_3DBUFFER = 0x279AFA86u, IID_3DLISTENER = 0x279AFA84u, IID_DSB = 0x279AFA85u, IID_DSB8 = 0x6825A449u;
 static void f_b_QueryInterface(void) {                /* (this, riid, out**) */
+    if (!A32(1) || !A32(2)) RET(E_INVALIDARG, 3);
     uint32_t iid = MEM32(A32(1)), self = A32(0), out = A32(2);
+    if (!hle_dsound_alive(self)) { MEM32(out) = 0; RET(E_NOINTERFACE, 3); }
     sbuf *s = find(self);
     if (iid == IID_DSB || iid == IID_DSB8 || iid == 0 /* IUnknown */) { MEM32(self + 4)++; MEM32(out) = self; RET(DS_OK, 3); }
     /* 3D interfaces share their buffer's reference count, as in DirectSound:
      * querying one adds a reference to the buffer, releasing it drops one. */
-    if (iid == IID_3DBUFFER && !s) {          /* any buffer with our vtable is a real one: track it now */
-        static int once; if (!once++) fprintf(stderr, "[dsound8] 3D interface asked of an untracked buffer 0x%08X: tracking it\n", self);
-        s = track(self, 1);
-    }
     if (iid == IID_3DBUFFER && s) {
         if (!s->obj3d) s->obj3d = fam_com_new(&DS3D_iface, (void *)(uintptr_t)self);
         s->is3d = 1;
@@ -221,10 +294,10 @@ static void f_b_QueryInterface(void) {                /* (this, riid, out**) */
         MEM32(out) = s->obj3d; RET(DS_OK, 3);
     }
     if (iid == IID_3DLISTENER) {                       /* asked of the primary buffer */
-        if (!g_l.obj) g_l.obj = fam_com_new(&DSL_iface, (void *)(uintptr_t)self);
-        else { uint64_t h = (uint64_t)self; memcpy(hle_ptr(g_l.obj + 8), &h, 8); }
+        if (!listener_obj) listener_obj = fam_com_new(&DSL_iface, (void *)(uintptr_t)self);
+        else { uint64_t h = (uint64_t)self; memcpy(hle_ptr(listener_obj + 8), &h, 8); }
         MEM32(self + 4)++;
-        MEM32(out) = g_l.obj; RET(DS_OK, 3);
+        MEM32(out) = listener_obj; RET(DS_OK, 3);
     }
     {   /* refused: say which interface, once per IID */
         static uint32_t seen[16]; static int ns; int k = 0;
@@ -236,16 +309,32 @@ static void f_b_QueryInterface(void) {                /* (this, riid, out**) */
 }
 static void f_b_SetVolume(void) {
     sbuf *s = find(A32(0));
-    if (s) { s->app_volume = (int)A32(1); spatialize(s); RET(DS_OK, 2); }
-    call2("IDirectSoundBuffer::SetVolume", A32(0), A32(1)); RET(DS_OK, 2);
+    int v = (int32_t)A32(1);
+    if (!s || v < -10000 || v > 0) RET(E_INVALIDARG, 2);
+    s->app_volume = v;
+    spatialize(s);
+    RET(DS_OK, 2);
 }
 static void f_b_SetPan(void) {
     sbuf *s = find(A32(0));
-    if (s) { s->app_pan = (int)A32(1); spatialize(s); RET(DS_OK, 2); }
-    call2("IDirectSoundBuffer::SetPan", A32(0), A32(1)); RET(DS_OK, 2);
+    int v = (int32_t)A32(1);
+    if (!s || v < -10000 || v > 10000) RET(E_INVALIDARG, 2);
+    s->app_pan = v;
+    spatialize(s);
+    RET(DS_OK, 2);
 }
-static void f_b_GetVolume(void) { sbuf *s = find(A32(0)); MEM32(A32(1)) = s ? (uint32_t)s->app_volume : 0; RET(DS_OK, 2); }
-static void f_b_GetPan(void)    { sbuf *s = find(A32(0)); MEM32(A32(1)) = s ? (uint32_t)s->app_pan : 0; RET(DS_OK, 2); }
+static void f_b_GetVolume(void) {
+    sbuf *s = find(A32(0));
+    if (!s || !A32(1)) RET(E_INVALIDARG, 2);
+    MEM32(A32(1)) = (uint32_t)s->app_volume;
+    RET(DS_OK, 2);
+}
+static void f_b_GetPan(void) {
+    sbuf *s = find(A32(0));
+    if (!s || !A32(1)) RET(E_INVALIDARG, 2);
+    MEM32(A32(1)) = (uint32_t)s->app_pan;
+    RET(DS_OK, 2);
+}
 
 /* LS3DF 1.2 keeps non-owning buffer pointers at +4 in both voice lists.
  * A scene can release a sound without Stop removing its entries. Once the
@@ -264,6 +353,17 @@ static void remove_voice(uint32_t list, uint32_t stride, uint32_t buffer) {
     }
 }
 
+/* As with the parent buffers, keep late LS3D calls safe but bound the
+ * number of detached 3D interfaces retained in guest memory. */
+static void retire_3d(uint32_t obj) {
+    static uint32_t retired[MAXB];
+    static unsigned next;
+    memset(hle_ptr(obj + 8), 0, 8);
+    if (retired[next]) hle_com_free(retired[next]);
+    retired[next] = obj;
+    next = (next + 1) % MAXB;
+}
+
 static void f_b_Release(void) {
     uint32_t self = A32(0);
     if (MEM32(self + 4) == 0) {                       /* over-release: never wrap the count */
@@ -277,10 +377,13 @@ static void f_b_Release(void) {
         sbuf *s = find(self);
         if (s) {
             play_remove(s);
-            if (s->obj3d) memcpy(hle_ptr(s->obj3d + 8), &z, 8);
+            if (s->obj3d) retire_3d(s->obj3d);
             s->buf = 0;
         }
-        if (g_l.obj && (uint32_t)(uintptr_t)fam_com_host(g_l.obj) == self) memcpy(hle_ptr(g_l.obj + 8), &z, 8);
+        if (listener_obj && (uint32_t)(uintptr_t)fam_com_host(listener_obj) == self) {
+            memcpy(hle_ptr(listener_obj + 8), &z, 8);
+            pending_listener.size = 0;
+        }
     }
     f_b_Release_raw();
 }
@@ -305,19 +408,148 @@ static void f_b_SetFX(void) { RET(0x80004001u /* E_NOTIMPL */, 4); }
 
 /* 3D buffer: the underlying buffer VA is kept in the object's host slot */
 static sbuf *of3d(void) { uint32_t b = (uint32_t)(uintptr_t)fam_com_host(A32(0)); return b ? find(b) : NULL; }
-static float fa(int i) { float f; uint32_t u = A32(i); memcpy(&f, &u, 4); return f; }
-static void d3_SetPosition(void) { sbuf *s = of3d(); if (s) { s->pos[0] = fa(1); s->pos[1] = fa(2); s->pos[2] = fa(3); spatialize(s); } RET(DS_OK, 5); }
-static void d3_SetMinDistance(void) { sbuf *s = of3d(); if (s) { s->minD = fa(1) > 0 ? fa(1) : 1e-3f; spatialize(s); } RET(DS_OK, 3); }
-static void d3_SetMaxDistance(void) { sbuf *s = of3d(); if (s) { s->maxD = fa(1); spatialize(s); } RET(DS_OK, 3); }
-static void d3_SetMode(void) { sbuf *s = of3d(); if (s) { s->mode = A32(1); spatialize(s); } RET(DS_OK, 3); }
-static void d3_GetMode(void) { sbuf *s = of3d(); MEM32(A32(1)) = s ? s->mode : 0; RET(DS_OK, 2); }
-static void d3_GetPosition(void) { sbuf *s = of3d(); if (s) memcpy(APTR(1), s->pos, 12); RET(DS_OK, 2); }
-static void d3_GetMinDistance(void) { sbuf *s = of3d(); if (s) memcpy(APTR(1), &s->minD, 4); RET(DS_OK, 2); }
-static void d3_GetMaxDistance(void) { sbuf *s = of3d(); if (s) memcpy(APTR(1), &s->maxD, 4); RET(DS_OK, 2); }
-static void d3_SetAllParameters(void) {   /* DS3DBUFFER: size, pos(3), vel(3), cone in/out, orient(3), outvol, min, max, mode */
-    sbuf *s = of3d(); uint32_t p = A32(1);
-    if (s) { memcpy(s->pos, hle_ptr(p + 4), 12); memcpy(&s->minD, hle_ptr(p + 52), 4); memcpy(&s->maxD, hle_ptr(p + 56), 4); s->mode = MEM32(p + 60); spatialize(s); }
+
+static int valid_vector(const float *v) {
+    return isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2]);
+}
+static int valid_source(const source_params *p) {
+    return p->size == sizeof *p && valid_vector(p->pos) && valid_vector(p->velocity) &&
+           valid_vector(p->cone) && p->angles[0] <= p->angles[1] && p->angles[1] <= 360 &&
+           p->outside_volume >= -10000 && p->outside_volume <= 0 &&
+           isfinite(p->minD) && p->minD > 0 && isfinite(p->maxD) && p->maxD > 0 &&
+           p->mode <= DS3DMODE_DISABLE;
+}
+static int valid_listener(const listener_params *p) {
+    return p->size == sizeof *p && valid_vector(p->pos) && valid_vector(p->velocity) &&
+           valid_vector(p->front) && valid_vector(p->top) &&
+           isfinite(p->dist_factor) && p->dist_factor > 0 &&
+           p->rolloff >= 0 && p->rolloff <= 10 && p->doppler >= 0 && p->doppler <= 10;
+}
+
+/* Each setter supplies either a complete structure or contiguous 32-bit
+ * arguments on the guest stack. An immediate edit updates the same field in
+ * any pending copy without publishing the other deferred fields. */
+static uint32_t set_source(size_t offset, size_t bytes, uint32_t apply, const void *data) {
+    sbuf *s = of3d();
+    if (!s || !data || apply > 1) return E_INVALIDARG;
+    source_params p = apply && s->pending.size ? s->pending : s->current;
+    memcpy((char *)&p + offset, data, bytes);
+    if (!valid_source(&p)) return E_INVALIDARG;
+    if (apply) {
+        s->pending = p;
+        sources_pending = 1;
+    } else {
+        s->current = p;
+        if (s->pending.size) memcpy((char *)&s->pending + offset, data, bytes);
+        spatialize(s);
+    }
+    return DS_OK;
+}
+static uint32_t set_listener(size_t offset, size_t bytes, uint32_t apply, const void *data) {
+    if (!fam_com_host(A32(0)) || !data || apply > 1) return E_INVALIDARG;
+    listener_params p = apply && pending_listener.size ? pending_listener : g_l;
+    memcpy((char *)&p + offset, data, bytes);
+    if (!valid_listener(&p)) return E_INVALIDARG;
+    if (apply) pending_listener = p;
+    else {
+        g_l = p;
+        if (pending_listener.size) memcpy((char *)&pending_listener + offset, data, bytes);
+        spatialize_all();
+    }
+    return DS_OK;
+}
+static void l_Commit(void) {
+    if (!fam_com_host(A32(0))) RET(E_INVALIDARG, 1);
+    if (pending_listener.size) {
+        g_l = pending_listener;
+        pending_listener.size = 0;
+    }
+    if (sources_pending) {
+        for (int i = 0; i < MAXB; i++) {
+            sbuf *s = &g_b[i];
+            if (!s->buf || !s->pending.size) continue;
+            s->current = s->pending;
+            s->pending.size = 0;
+        }
+        sources_pending = 0;
+    }
+    spatialize_all();
+    RET(DS_OK, 1);
+}
+static void d3_SetAllParameters(void) {
+    RET(set_source(0, sizeof(source_params), A32(2), APTR(1)), 3);
+}
+static void l_SetAllParameters(void) {
+    RET(set_listener(0, sizeof(listener_params), A32(2), APTR(1)), 3);
+}
+static void d3_GetAllParameters(void) {
+    sbuf *s = of3d();
+    if (!s || !A32(1) || MEM32(A32(1)) != sizeof s->current) RET(E_INVALIDARG, 2);
+    memcpy(APTR(1), &s->current, sizeof s->current);
+    RET(DS_OK, 2);
+}
+static void l_GetAllParameters(void) {
+    if (!fam_com_host(A32(0)) || !A32(1) || MEM32(A32(1)) != sizeof g_l) RET(E_INVALIDARG, 2);
+    memcpy(APTR(1), &g_l, sizeof g_l);
+    RET(DS_OK, 2);
+}
+
+/* Scalar and vector properties have matching getters and setters. */
+#define SOURCE_PROPERTY(name, field) \
+    static void d3_Get##name(void) { \
+        sbuf *s = of3d(); \
+        if (!s || !A32(1)) RET(E_INVALIDARG, 2); \
+        memcpy(APTR(1), &s->current.field, sizeof s->current.field); \
+        RET(DS_OK, 2); \
+    } \
+    static void d3_Set##name(void) { \
+        const int n = sizeof(g_b[0].current.field) / 4; \
+        RET(set_source(offsetof(source_params, field), n * 4, A32(n + 1), hle_ptr(g_esp + 8)), n + 2); \
+    }
+SOURCE_PROPERTY(Position, pos)
+SOURCE_PROPERTY(Velocity, velocity)
+SOURCE_PROPERTY(MinDistance, minD)
+SOURCE_PROPERTY(MaxDistance, maxD)
+SOURCE_PROPERTY(ConeOrientation, cone)
+SOURCE_PROPERTY(ConeOutsideVolume, outside_volume)
+SOURCE_PROPERTY(Mode, mode)
+#undef SOURCE_PROPERTY
+
+#define LISTENER_PROPERTY(name, field) \
+    static void l_Get##name(void) { \
+        if (!fam_com_host(A32(0)) || !A32(1)) RET(E_INVALIDARG, 2); \
+        memcpy(APTR(1), &g_l.field, sizeof g_l.field); \
+        RET(DS_OK, 2); \
+    } \
+    static void l_Set##name(void) { \
+        const int n = sizeof(g_l.field) / 4; \
+        RET(set_listener(offsetof(listener_params, field), n * 4, A32(n + 1), hle_ptr(g_esp + 8)), n + 2); \
+    }
+LISTENER_PROPERTY(Position, pos)
+LISTENER_PROPERTY(Velocity, velocity)
+LISTENER_PROPERTY(DistanceFactor, dist_factor)
+LISTENER_PROPERTY(DopplerFactor, doppler)
+LISTENER_PROPERTY(RolloffFactor, rolloff)
+#undef LISTENER_PROPERTY
+
+static void d3_GetConeAngles(void) {
+    sbuf *s = of3d();
+    if (!s || !A32(1) || !A32(2)) RET(E_INVALIDARG, 3);
+    MEM32(A32(1)) = s->current.angles[0];
+    MEM32(A32(2)) = s->current.angles[1];
     RET(DS_OK, 3);
+}
+static void d3_SetConeAngles(void) {
+    RET(set_source(offsetof(source_params, angles), 8, A32(3), hle_ptr(g_esp + 8)), 4);
+}
+static void l_GetOrientation(void) {
+    if (!fam_com_host(A32(0)) || !A32(1) || !A32(2)) RET(E_INVALIDARG, 3);
+    memcpy(APTR(1), g_l.front, 12);
+    memcpy(APTR(2), g_l.top, 12);
+    RET(DS_OK, 3);
+}
+static void l_SetOrientation(void) {
+    RET(set_listener(offsetof(listener_params, front), 24, A32(7), hle_ptr(g_esp + 8)), 8);
 }
 static void d3_AddRef(void) {
     uint32_t b = (uint32_t)(uintptr_t)fam_com_host(A32(0));
@@ -330,41 +562,12 @@ static void d3_Release(void) {                       /* the parent buffer's Rele
     f_b_Release();
 }
 
-/* listener */
-static void l_SetPosition(void) { g_l.pos[0] = fa(1); g_l.pos[1] = fa(2); g_l.pos[2] = fa(3); if (!(A32(4) & 1)) spatialize_all(); RET(DS_OK, 5); }
-static void l_SetOrientation(void) {
-    g_l.front[0] = fa(1); g_l.front[1] = fa(2); g_l.front[2] = fa(3); g_l.top[0] = fa(4); g_l.top[1] = fa(5); g_l.top[2] = fa(6);
-    if (!(A32(7) & 1)) spatialize_all();
-    RET(DS_OK, 8);
-}
-static void l_SetRolloffFactor(void) { g_l.rolloff = fa(1); if (!(A32(2) & 1)) spatialize_all(); RET(DS_OK, 3); }
-static void l_SetDistanceFactor(void) { g_l.dist_factor = fa(1) > 0 ? fa(1) : 1.f; if (!(A32(2) & 1)) spatialize_all(); RET(DS_OK, 3); }
-/* DS3DLISTENER: size, pos(3), vel(3), front(3), top(3), distance, rolloff, doppler */
-static void l_GetAllParameters(void) {
-    uint32_t p = A32(1); float z[3] = {0, 0, 0}, dop = 1.f;
-    MEM32(p) = 64;
-    memcpy(hle_ptr(p + 4), g_l.pos, 12); memcpy(hle_ptr(p + 16), z, 12);
-    memcpy(hle_ptr(p + 28), g_l.front, 12); memcpy(hle_ptr(p + 40), g_l.top, 12);
-    memcpy(hle_ptr(p + 52), &g_l.dist_factor, 4); memcpy(hle_ptr(p + 56), &g_l.rolloff, 4); memcpy(hle_ptr(p + 60), &dop, 4);
-    RET(DS_OK, 2);
-}
-static void l_SetAllParameters(void) {               /* (this, DS3DLISTENER*, apply) */
-    uint32_t p = A32(1);
-    memcpy(g_l.pos, hle_ptr(p + 4), 12); memcpy(g_l.front, hle_ptr(p + 28), 12); memcpy(g_l.top, hle_ptr(p + 40), 12);
-    memcpy(&g_l.dist_factor, hle_ptr(p + 52), 4); memcpy(&g_l.rolloff, hle_ptr(p + 56), 4);
-    if (g_l.dist_factor <= 0) g_l.dist_factor = 1.f;
-    if (!(A32(2) & 1)) spatialize_all();
-    RET(DS_OK, 3);
-}
 static void d3_QueryInterface(void) {                /* to the buffer's own QueryInterface */
     uint32_t b = (uint32_t)(uintptr_t)fam_com_host(A32(0));
     if (!b) { if (A32(2)) MEM32(A32(2)) = 0; RET(E_NOINTERFACE, 3); }
     MEM32(g_esp + 4) = b;
     f_b_QueryInterface();
 }
-static void d3_Ignore3(void) { RET(DS_OK, 5); }       /* SetVelocity / SetConeOrientation (x, y, z, apply) */
-static void l_Commit(void) { spatialize_all(); RET(DS_OK, 1); }
-static void l_GetPosition(void) { memcpy(APTR(1), g_l.pos, 12); RET(DS_OK, 2); }
 
 static void build_vtables(void) {
     if (g_ds_vt) return;
@@ -391,20 +594,21 @@ static void build_vtables(void) {
         { 0, 0 } };
     static const fam_method d3[] = {
         { IDIRECTSOUND3DBUFFER_QueryInterface, d3_QueryInterface },
-        { IDIRECTSOUND3DBUFFER_SetVelocity, d3_Ignore3 }, { IDIRECTSOUND3DBUFFER_SetConeOrientation, d3_Ignore3 },
         { IDIRECTSOUND3DBUFFER_AddRef, d3_AddRef }, { IDIRECTSOUND3DBUFFER_Release, d3_Release },
-        { IDIRECTSOUND3DBUFFER_SetPosition, d3_SetPosition }, { IDIRECTSOUND3DBUFFER_GetPosition, d3_GetPosition },
-        { IDIRECTSOUND3DBUFFER_SetMinDistance, d3_SetMinDistance }, { IDIRECTSOUND3DBUFFER_GetMinDistance, d3_GetMinDistance },
-        { IDIRECTSOUND3DBUFFER_SetMaxDistance, d3_SetMaxDistance }, { IDIRECTSOUND3DBUFFER_GetMaxDistance, d3_GetMaxDistance },
-        { IDIRECTSOUND3DBUFFER_SetMode, d3_SetMode }, { IDIRECTSOUND3DBUFFER_GetMode, d3_GetMode },
-        { IDIRECTSOUND3DBUFFER_SetAllParameters, d3_SetAllParameters }, { 0, 0 } };
+#define SOURCE_METHODS(name) { IDIRECTSOUND3DBUFFER_Get##name, d3_Get##name }, { IDIRECTSOUND3DBUFFER_Set##name, d3_Set##name }
+        SOURCE_METHODS(AllParameters), SOURCE_METHODS(Position), SOURCE_METHODS(Velocity),
+        SOURCE_METHODS(MinDistance), SOURCE_METHODS(MaxDistance), SOURCE_METHODS(Mode),
+        SOURCE_METHODS(ConeAngles), SOURCE_METHODS(ConeOrientation), SOURCE_METHODS(ConeOutsideVolume),
+#undef SOURCE_METHODS
+        { 0, 0 } };
     static const fam_method l[] = {
         { IDIRECTSOUND3DLISTENER_QueryInterface, d3_QueryInterface },
-        { IDIRECTSOUND3DLISTENER_GetAllParameters, l_GetAllParameters }, { IDIRECTSOUND3DLISTENER_SetAllParameters, l_SetAllParameters },
         { IDIRECTSOUND3DLISTENER_AddRef, d3_AddRef }, { IDIRECTSOUND3DLISTENER_Release, d3_Release },
-        { IDIRECTSOUND3DLISTENER_SetPosition, l_SetPosition }, { IDIRECTSOUND3DLISTENER_GetPosition, l_GetPosition },
-        { IDIRECTSOUND3DLISTENER_SetOrientation, l_SetOrientation }, { IDIRECTSOUND3DLISTENER_SetRolloffFactor, l_SetRolloffFactor },
-        { IDIRECTSOUND3DLISTENER_SetDistanceFactor, l_SetDistanceFactor },
+#define LISTENER_METHODS(name) { IDIRECTSOUND3DLISTENER_Get##name, l_Get##name }, { IDIRECTSOUND3DLISTENER_Set##name, l_Set##name }
+        LISTENER_METHODS(AllParameters), LISTENER_METHODS(Position), LISTENER_METHODS(Velocity),
+        LISTENER_METHODS(Orientation), LISTENER_METHODS(RolloffFactor), LISTENER_METHODS(DistanceFactor),
+        LISTENER_METHODS(DopplerFactor),
+#undef LISTENER_METHODS
         { IDIRECTSOUND3DLISTENER_CommitDeferredSettings, l_Commit }, { 0, 0 } };
     g_ds_vt = fam_iface_vtable(&DS8_iface, ds);
     g_b_vt = fam_iface_vtable(&DSB8_iface, b);

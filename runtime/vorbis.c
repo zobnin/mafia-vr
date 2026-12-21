@@ -73,6 +73,14 @@ static stream *of(uint32_t gvf) {
     return h >= 1 && h <= MAXS && g_s[h - 1].used ? &g_s[h - 1] : NULL;
 }
 
+/* ov_clear owns the decoder, but not the two guest-side allocations. */
+static void release_stream(stream *s, uint32_t gvf) {
+    hle_free(hle_ptr(s->gbuf));
+    hle_free(hle_ptr(s->ginfo));
+    memset(s, 0, sizeof *s);
+    MEM32(gvf) = 0;
+}
+
 /* cdecl: arguments start at esp+4, the caller pops them */
 #define CA(i) MEM32(g_esp + 4 + 4 * (i))
 #define CRET(v) do { g_eax = (uint32_t)(v); g_esp += 4; return; } while (0)
@@ -82,20 +90,20 @@ static void v_open_callbacks(void) {   /* (ds, vf, initial, ibytes, {read, seek,
     while (i < MAXS && g_s[i].used) i++;
     if (i == MAXS) CRET(OV_EFAULT);
     stream *s = &g_s[i];
-    memset(s, 0, sizeof *s);
+    uint32_t gvf = CA(1);
+    s->gbuf = hle_va(hle_heap_alloc(IOBUF, 0));
+    if (!s->gbuf) { MEM32(gvf) = 0; CRET(OV_EFAULT); }
     s->used = 1;
     s->ds = CA(0); s->cb_read = CA(4); s->cb_seek = CA(5); s->cb_close = CA(6); s->cb_tell = CA(7);
-    if (!s->gbuf) s->gbuf = hle_va(hle_heap_alloc(IOBUF, 0));
-    uint32_t gvf = CA(1);
     MEM32(gvf) = (uint32_t)(i + 1);
     ov_callbacks cb = { io_read, s->cb_seek ? io_seek : NULL, io_close, s->cb_tell ? io_tell : NULL };
     int r = ov_open_callbacks(s, &s->vf, CA(3) ? (const char *)hle_ptr(CA(2)) : NULL, (long)(int32_t)CA(3), cb);
-    if (r < 0) { s->used = 0; MEM32(gvf) = 0; fprintf(stderr, "[vorbis] ov_open_callbacks failed (%d)\n", r); }
+    if (r < 0) { release_stream(s, gvf); fprintf(stderr, "[vorbis] ov_open_callbacks failed (%d)\n", r); }
     CRET(r);
 }
 static void v_clear(void) {
     stream *s = of(CA(0));
-    if (s) { ov_clear(&s->vf); s->used = 0; MEM32(CA(0)) = 0; }
+    if (s) { ov_clear(&s->vf); release_stream(s, CA(0)); }
     CRET(0);
 }
 static void v_info(void) {             /* (vf, link) -> vorbis_info* (i386 layout, 32 bytes) */
@@ -104,6 +112,7 @@ static void v_info(void) {             /* (vf, link) -> vorbis_info* (i386 layou
     vorbis_info *vi = ov_info(&s->vf, (int)CA(1));
     if (!vi) CRET(0);
     if (!s->ginfo) s->ginfo = hle_va(hle_heap_alloc(32, 1));
+    if (!s->ginfo) CRET(0);
     uint32_t g = s->ginfo;
     MEM32(g) = (uint32_t)vi->version; MEM32(g + 4) = (uint32_t)vi->channels; MEM32(g + 8) = (uint32_t)vi->rate;
     MEM32(g + 12) = (uint32_t)vi->bitrate_upper; MEM32(g + 16) = (uint32_t)vi->bitrate_nominal;

@@ -442,7 +442,17 @@ build/quest/check-umbrella
 cc -std=c11 -O2 -fno-strict-aliasing -Ithird_party/pcrecomp/recomp32 -Ithird_party/pcrecomp/win32hle \
     quest/checks/glass.c quest/native/glass.c -lm -o build/quest/check-glass
 build/quest/check-glass
+clang -std=gnu11 -O2 -fno-strict-aliasing -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -Ithird_party/pcrecomp/recomp32 $(pkg-config --cflags-only-I sdl2) \
+    quest/checks/audio.c -pthread -lm -o build/quest/check-audio
+build/quest/check-audio
 pc=third_party/pcrecomp/win32hle
+ffmpeg -nostdin -loglevel error -f lavfi -i sine=frequency=440:duration=0.1 -c:a libvorbis -y build/quest/tone.ogg
+clang -std=gnu11 -O1 -g -fno-strict-aliasing -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -Iruntime -Ithird_party/pcrecomp/recomp32 -I"$pc" $(pkg-config --cflags-only-I sdl2) \
+    quest/checks/dsound.c runtime/com.c runtime/dsound8.c runtime/vorbis.c \
+    "$pc/guest_mem.c" "$pc/host_lite.c" "$pc/ole32.c" -pthread -lm -lSDL2 -lvorbisfile -o build/quest/check-dsound
+build/quest/check-dsound build/quest/tone.ogg
 clang -std=gnu11 -O1 -fno-strict-aliasing -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -Iquest/native -Iruntime -Ithird_party/pcrecomp/recomp32 -I"$pc" $(pkg-config --cflags-only-I sdl2) \
     quest/checks/haptics.c quest/native/haptics.c runtime/com.c \

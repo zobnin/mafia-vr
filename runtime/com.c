@@ -18,6 +18,7 @@ uint32_t fam_iface_vtable(fam_iface *it, const fam_method *impl) {
         m[impl->slot].fn = impl->fn;
     }
     it->vtable = hle_com_vtable(m);     /* registers the shims and writes the VA array */
+    free(m);                            /* the registry retains the names and functions */
     return it->vtable;
 }
 

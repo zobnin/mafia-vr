@@ -13,7 +13,9 @@ Every local edit is marked `[familia]` in the source.
 | win32hle/host_lite.c | per-import call counters `hle_shim_calls`, `hle_shim_count`, `hle_shim_name_at` | FAMILIA_WATCH watchdog |
 | recomp32/recomp_types.h | unresolved ICALL/ITAIL call `recomp_unresolved` (fatal, names the VA) instead of logging and continuing | a missed function must not run on into a crash |
 | win32hle/dsound.c | `MAX_BUFS` 256 -> 4096 | Mafia loads hundreds of sound buffers per level; beyond 256 CreateSoundBuffer failed (DSERR_INVALIDPARAM) and LS3D crashed on the empty 3D sound |
-| win32hle/dsound.c | `hle_dsound_is_playing()` | DS8 layer re-spatializes only playing 3D buffers |
+| win32hle/dsound.c, win32hle.h | `hle_dsound_is_playing()`, `hle_dsound_apply()`, synchronized playback state, cursors and stream gains | The DS8 layer updates playing 3D sources together between callbacks |
+| win32hle/dsound.c | Separate PCM format, requested frequency and Doppler multiplier. Validate gain, pan and PCM frames. Release a failed duplicate's shared sample reference | Restore the original rate, prevent amplification and keep the pool reusable |
+| win32hle/dsound.c | Linear interpolation for pitched buffers and movie streams, shared gain for world-space loops at identical coordinates, stereo peak limiter with 64 frames of lookahead | Engine speed changes exposed resampling noise. Overlapping engine layers drove down the volume of other sounds |
 | win32hle/dsound.c | released buffer objects kept (slot invalidated) in a 4096-entry ring before reuse; `hle_dsound_alive()` | LS3D calls GetStatus on buffers after their final Release (benign on Windows) |
 | recomp32/recomp_types.h | `RECOMP_NONVOLATILE_MEM` option; inline fast paths for small `rep movs` (≤64 B, non-overlapping) and `MEMSET32` (≤16 dwords) | profile: ~30% of CPU in libc memmove/memset from MSVC struct copies |
 | win32hle/host_lite.c | 64K direct-mapped cache in front of `recomp_lookup` | profile: 4% of CPU in the dispatch binary search |

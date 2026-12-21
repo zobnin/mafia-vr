@@ -150,9 +150,9 @@ bindings intact and uses its own Touch layout.
 |---|---|---|
 | Left stick | Move relative to your view, tilt for speed | Steer progressively |
 | Right stick left / right | Snap or smooth turn in first person (default 45°), smooth turn in third person | No camera movement |
-| Right stick up / down | Next / previous weapon | Unassigned |
+| Right stick up / down | Next / previous weapon, zoom in / out while scoped | Unassigned |
 | Right Touch pose | Aim, swing a melee weapon or punch with brass knuckles in first person | Unused |
-| Right / left trigger | Fire / unused in first person | Accelerate / brake or reverse |
+| Right / left trigger | Fire / toggle rifle scope | Accelerate / brake or reverse |
 | B | Reload | Toggle speed limiter |
 | A | Climb an obstacle or jump | Handbrake |
 | X | Tap to open / close map | Tap to open / close map |
@@ -301,7 +301,8 @@ lower panes share the same sill.
 On foot in stereo, click the right stick to switch between first and third
 person. Hold the click for at least 0.35 seconds to see objectives. The
 walking view starts in first person and is independent of the driving view.
-In both views, flick the right stick up or down once to cycle weapons.
+In both views, flick the right stick up or down once to cycle weapons
+when the scope is closed.
 Return the stick to centre before the next selection. In first person,
 flicking the stick while a script controls Tommy won't trigger a snap
 turn when you regain control. The left stick controls direction and speed.
@@ -323,6 +324,15 @@ controller pose, using the scene's depth and lighting. The external
 camera's character fade does not affect the held item in first person.
 Third person restores the full player model and the game's exterior
 camera with head tracking.
+
+In VR, equip the Mosin-Nagant and tap the left trigger in either walking
+view to open the scope. Point the right controller to aim and press the
+right trigger to fire. The scope starts at 4×. Flick the right stick up
+to zoom in or down to zoom out, returning it to centre between steps.
+The number below the circular sight shows the current magnification
+(2×, 4× or 8×). Tap the left trigger again to return to your previous
+view. Your zoom setting lasts until you quit the game. If the right
+controller loses tracking, magnification and firing pause until it returns.
 
 In Carlo's apartment (`mise13-zradce`), you see Tommy in third person
 when he kicks in the door and climbs out the window. Your selected walking
@@ -609,4 +619,11 @@ entries record the actual in-game shot vectors. For single projectiles,
 objects are tested. For a shot with a visible crosshair, `[sight]` reports
 the centre and the projected shot's offset in pixels for each eye at the
 10 m sight distance. Spread can move shots off centre.
+With the Mosin-Nagant in VR, use `level`, `hand 0 -6` and `lt` to enter
+camera 5. Check the circular sight and magnification in both eyes.
+Send `stickup`, `stickdown`, `stickdown` at least one second apart.
+On a fresh launch the `[scope]` lines should show 4×, 8×, 4× and 2×
+with no weapon change. Use `tap` to compare the `[ray]` direction with
+the scope axis. Send `lt` to exit, then `r3` and `lt` to test the other
+walking view.
 The app consumes the file once. An ordinary launch ignores these files.

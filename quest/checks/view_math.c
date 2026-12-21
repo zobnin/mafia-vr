@@ -229,6 +229,31 @@ static void hud_tests(void) {
     }
 }
 
+static void scope_tests(void) {
+    const float p[16]={[10]=1.0003f,[11]=1,[14]=-.10003f};
+    for (int side=-1; side<=1; side+=2) {
+        XrView eye={.pose=center,.fov={-.83f+side*.1f,.83f+side*.1f,.87f,-.85f}};
+        eye.pose.position.x=side*.032f;
+        float lens[16], image[16], normal[16];
+        scene_projection(normal,center,&eye,p,0);
+        scene_projection(lens,center,&eye,p,1);
+        assert(fabsf(ndc(normal,0,0,1,0)-ndc(lens,0,0,1,0))>.01f);
+        for (int zoom=2; zoom<=8; zoom*=2) {
+            scene_projection(image,center,&eye,p,zoom);
+            for (int axis=0; axis<2; ++axis) {
+                equal(ndc(image,0,0,100,axis),ndc(lens,0,0,2,axis));
+                equal(ndc(image,.1f,-.2f,5,axis),ndc(lens,.1f*zoom,-.2f*zoom,5,axis));
+            }
+            equal(ndc(image,.1f,-.2f,5,2),ndc(normal,.1f,-.2f,5,2));
+        }
+    }
+    float rolled[16]={0,1,0,0, -.8f,0,.6f,0, .6f,0,.8f,0, 1,2,3,1};
+    level_scope(rolled);
+    equal(rolled[0],.8f); equal(rolled[1],0); equal(rolled[2],-.6f);
+    equal(rolled[5],1); equal(rolled[8],.6f); equal(rolled[10],.8f);
+    equal(rolled[12],1); equal(rolled[13],2); equal(rolled[14],3);
+}
+
 static void flare_tests(void) {
     const float p[16]={[0]=.6564f,[5]=.6564f,[10]=1.0003f,[11]=1,[14]=-.10003f};
     const float lamp[3]={6,5,1};
@@ -241,20 +266,21 @@ static void flare_tests(void) {
     eyes[0].pose.position.x=-.032f;
     eyes[1].pose.position.x=.032f;
     float glow[2][16];
-    for (int k=0;k<2;k++) {
-        float cx=k ? 272.2f : 402.5f, cy=k ? 144.6f : 203;
-        assert(flare_projection(glow,center,eyes,camera,lamp,p,cx,cy,640,480));
+    for (int k=0;k<4;k++) {
+        float cx=(k&1) ? 272.2f : 402.5f, cy=(k&1) ? 144.6f : 203;
+        int zoom=k>=2 ? 4 : 0;
+        assert(flare_projection(glow,center,eyes,camera,lamp,p,cx,cy,640,480,zoom));
         float x=(2*cx+1)/640-1, y=1-(2*cy+1)/480;
         for (int i=0;i<2;i++) {
             float world[16];
-            eye_projection(world,center,&eyes[i],p);
+            scene_projection(world,center,&eyes[i],p,zoom);
             for(int axis=0;axis<3;axis++)
                 equal(ndc(glow[i],x,y,-1,axis),ndc(world,.5f,1,2,axis));
         }
     }
     const float behind[3]={3,5,1};
-    assert(!flare_projection(glow,center,eyes,camera,behind,p,320,240,640,480));
-    assert(!flare_projection(glow,center,eyes,camera,lamp,p,320,240,0,480));
+    assert(!flare_projection(glow,center,eyes,camera,behind,p,320,240,640,480,0));
+    assert(!flare_projection(glow,center,eyes,camera,lamp,p,320,240,0,480,0));
 }
 
 static void cockpit_tests(void) {
@@ -793,6 +819,7 @@ static void vehicle_view_tests(void) {
         assert(player_view(7,0,1,1,third,0) == THROUGH_DOOR);
         assert(player_view(1,0,0,1,third,1) == (third ? NATIVE_VIEW : WALKING));
         assert(player_view(1,0,0,0,third,2) == (third ? NATIVE_VIEW : WALKING));
+        assert(player_view(SCOPE_VIEW,0,0,0,third,2) == WALKING);
         assert(player_view(17,0,0,1,third,0x132) == NATIVE_VIEW);
 
         // Both actors use walk mode without an attached car. The first
@@ -853,6 +880,7 @@ int main(void) {
     motion_tests();
     glass_tests();
     sprite_tests();
+    scope_tests();
     flare_tests();
     cockpit_tests();
     hud_tests();

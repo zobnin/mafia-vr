@@ -60,6 +60,7 @@ void recomp_game_00607A60_orig(void) {
     uint32_t table=g_ecx+0x1f4;
     assert(MEM16(BIND(table,C_FIRE)+4)==DEV_NONE);
     assert(MEM16(BIND(table,C_FIRE+SECOND)+6)==BTN(B_RT));
+    assert(MEM16(BIND(table,C_SNIPER)+6)==BTN(B_LT));
     assert(MEM16(BIND(table,C_ACTION)+4)==2);
     assert(MEM16(BIND(table,C_ACTION+SECOND)+6)==BTN(B_Y));
     assert(default_axis(table,C_ACCELERATE,AX_RT,HALF_POS));
@@ -1238,13 +1239,15 @@ static void trigger_state(int allowed) {
     set(table, &(pad_bind){C_FIRE+SECOND, BTN(B_RT), 0});
     set(table, &(pad_bind){C_ACCELERATE+SECOND, AX_RT, HALF_POS});
     set(table, &(pad_bind){C_RELOAD, BTN(B_B), 0});
-    const int actions[] = { C_FIRE, C_FIRE+SECOND, C_RELOAD, C_ACCELERATE+SECOND };
+    set(table, &(pad_bind){C_SNIPER, BTN(B_LT), 0});
+    const int actions[] = { C_FIRE, C_FIRE+SECOND, C_RELOAD, C_SNIPER, C_ACCELERATE+SECOND };
     for (size_t i=0; i<sizeof actions/sizeof *actions; ++i)
         MEMF(held + actions[i]*4) = MEMF(pressed + actions[i]*4) = 1;
     __wrap_recomp_game_004F0620();
     for (int i=C_FIRE; i<=C_FIRE+SECOND; ++i)
         assert(MEMF(held + i*4) == allowed && MEMF(pressed + i*4) == allowed);
     assert(MEMF(held + C_RELOAD*4) == 1 && MEMF(pressed + C_RELOAD*4) == 1);
+    assert(MEMF(held + C_SNIPER*4) == 1 && MEMF(pressed + C_SNIPER*4) == 1);
     assert(!MEMF(held + (C_ACCELERATE+SECOND)*4) && !MEMF(pressed + (C_ACCELERATE+SECOND)*4));
 }
 
@@ -1407,6 +1410,36 @@ static void airport_camera(void) {
     truck_seat(0);
 }
 
+static void scope_camera(void) {
+    const uint32_t hud=0x6bf980, flags=hud+0x40a4;
+    MEM32(PLAYER+0x1e8)=3;
+    for (int third=0; third<2; ++third) {
+        thirdPerson=third;
+        MEM32(GAME+0x5c)=SCOPE_VIEW;
+        assert(quest_first_person());
+        float base[16], actor[16];
+        fam_mat_identity(base);
+        assert(player_pov(CAM,base,actor,1)==MODEL);
+        handTracked=0;
+        trigger_state(0);
+        handTracked=1;
+        trigger_state(1);
+        MEM32(flags)=0x20020;
+        g_ecx=hud;
+        __wrap_recomp_game_005FB060();
+        assert(!drawnFlags && MEM32(flags)==0x20020);
+        stereo=0;
+        __wrap_recomp_game_005FB060();
+        assert(drawnFlags==0x20020 && !quest_first_person());
+        stereo=1;
+        MEM32(GAME+0x5c)=WALK_VIEW;
+        assert(thirdPerson==third && quest_first_person()==!third);
+    }
+    thirdPerson=0;
+    MEM32(flags)=0;
+    MEM32(PLAYER+0x1e8)=0;
+}
+
 static void hand_tracking(void) {
     const XrSpaceLocationFlags valid = XR_SPACE_LOCATION_POSITION_VALID_BIT |
                                       XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
@@ -1507,6 +1540,7 @@ int main(void) {
     gunner_camera();
     takeoff_timer();
     airport_camera();
+    scope_camera();
     hand_tracking();
     focus_loss();
     touch_haptics();

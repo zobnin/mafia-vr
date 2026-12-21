@@ -76,7 +76,8 @@ static inline int touch_centered(float x, float y) {
 
 /* The game displays the map for as long as Back is held. Toggle it on
  * release so the same press can never also send a stick command. */
-static inline void touch_modifier(TouchState *s, int *b, float *axis, Uint32 now, int vrCharacter) {
+static inline void touch_modifier(TouchState *s, int *b, float *axis, Uint32 now, int vrCharacter,
+                                  int *scopeZoom) {
     if (s->mode == TOUCH_CUTSCENE) {
         // A is Enter here. Keep Menu and recenter, suppress gameplay chords.
         for (int i = 0; i <= SDL_CONTROLLER_BUTTON_DPAD_RIGHT; ++i)
@@ -105,12 +106,15 @@ static inline void touch_modifier(TouchState *s, int *b, float *axis, Uint32 now
     float x = axis[SDL_CONTROLLER_AXIS_RIGHTX], y = axis[SDL_CONTROLLER_AXIS_RIGHTY];
     if (touch_centered(x, y)) s->stick_held = s->direction = 0;
     if (!modifier) s->direction = 0;
-    // In either walking view reserve Y for selection. A vehicle gunner
-    // needs both axes for third-person aim with the mission weapon.
+    // Share the flick latch so leaving the scope with the stick held
+    // can't switch weapons. A vehicle gunner needs both axes for aim.
     if (vrCharacter && s->mode == TOUCH_FOOT) {
         axis[SDL_CONTROLLER_AXIS_RIGHTY] = 0;
         if (!modifier && !s->stick_held && fabsf(y) >= .70f && fabsf(y) > fabsf(x)) {
-            b[y < 0 ? SDL_CONTROLLER_BUTTON_DPAD_RIGHT : SDL_CONTROLLER_BUTTON_DPAD_LEFT] = 1;
+            if (scopeZoom) {
+                if (y < 0 && *scopeZoom < 8) *scopeZoom *= 2;
+                if (y > 0 && *scopeZoom > 2) *scopeZoom /= 2;
+            } else b[y < 0 ? SDL_CONTROLLER_BUTTON_DPAD_RIGHT : SDL_CONTROLLER_BUTTON_DPAD_LEFT] = 1;
             s->stick_held = 1;
         }
     }

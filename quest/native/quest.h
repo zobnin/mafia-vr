@@ -33,7 +33,7 @@ typedef struct {
 } MenuFocus;
 int fam_menu_focus(MenuFocus *focus);
 enum TouchMode { TOUCH_MENU, TOUCH_FOOT, TOUCH_CAR, TOUCH_CUTSCENE, TOUCH_GUNNER };
-enum { WALK_VIEW = 1, DOOR_VIEW = 7, CHASE_VIEW = 8 };
+enum { WALK_VIEW = 1, SCOPE_VIEW = 5, DOOR_VIEW = 7, CHASE_VIEW = 8 };
 
 static inline int airport_mission(const char *mission) {
     return mission && !strcasecmp(mission, "mise16-letiste");

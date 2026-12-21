@@ -79,7 +79,7 @@ static inline enum PlayerView player_view(int mode, int seated, int attached, in
     if (mode == DOOR_VIEW && attached) return THROUGH_DOOR;
     if ((mode == WALK_VIEW || mode == CHASE_VIEW) && vehicle_transition(animation)) return THROUGH_DOOR;
     if (mode == CHASE_VIEW && seated && attached && cockpit) return SEATED;
-    if (mode == WALK_VIEW && !seated && !attached && !thirdPerson) return WALKING;
+    if ((mode == SCOPE_VIEW || (mode == WALK_VIEW && !thirdPerson)) && !seated && !attached) return WALKING;
     return NATIVE_VIEW;
 }
 

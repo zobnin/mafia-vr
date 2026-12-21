@@ -46,6 +46,7 @@ static Swing swing;
 static void swing_control(int walking, float *trigger, float dt);
 static uint32_t active_character(void);
 static int player_in_control(uint32_t player);
+static int scope_view(void);
 static float testYaw, testPitch, testReach, testSide;
 static XrPosef seriesOrigin;
 static XrPosef tracking_origin(void);
@@ -63,6 +64,7 @@ static TouchState touch;
 static int waitForStick;
 static float pendingTurn; // Stick yaw in degrees, consumed once by the player tick.
 static int thirdPerson;
+static int scopeZoom = 4, scopeFrame;
 QuestAxes quest_axes(void) {
     return (QuestAxes){touch.steer, touch.gas, touch.brake, touch.walk_x, touch.walk_y};
 }
@@ -485,13 +487,14 @@ static void sample_input(int *b, float *axis) {
     uint32_t character = !display.flat && frame.shouldRender ? active_character() : 0;
     float rightY = axis[SDL_CONTROLLER_AXIS_RIGHTY]; // Before weapon selection consumes Y.
     enum TouchClick click = touch_clicks(&touch, b, axis, now, character);
-    touch_modifier(&touch, b, axis, now, character);
+    int scoped = character && scope_view();
+    touch_modifier(&touch, b, axis, now, character, scoped ? &scopeZoom : NULL);
     if (click == CLICK_SCREEN) {
         display.flat = !display.flat;
         anchored = 0;
         if (touch.mode == TOUCH_MENU) layout_labels();
     }
-    if (click == CLICK_VIEW) {
+    if (click == CLICK_VIEW && !scoped) {
         thirdPerson = !thirdPerson;
         pendingTurn = 0;
         if (test) fprintf(stderr,"[pov] %s camera %s person\n",
@@ -500,7 +503,7 @@ static void sample_input(int *b, float *axis) {
     static XrTime last;
     float dt = last ? (frame.predictedDisplayTime-last)*1.e-9f : frame.predictedDisplayPeriod*1.e-9f;
     last = frame.predictedDisplayTime;
-    int walking = character && touch.mode == TOUCH_FOOT && !display.flat && !thirdPerson;
+    int walking = character && touch.mode == TOUCH_FOOT && !display.flat && (!thirdPerson || scoped);
     int controlled = walking && player_in_control(character);
     swing_control(controlled, &axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT], dt);
     dt = fmaxf(.001f, fminf(dt, .05f));
@@ -877,6 +880,7 @@ static int begin(int movie) {
         swing = (Swing){0};
     }
     trackedGun = 0;
+    scopeFrame = 0;
     reticleGap = 0;
     testShot = 0;
     dash.ready = 0;
@@ -998,6 +1002,14 @@ static uint32_t player_game(void) {
     return mission ? MEM32(mission + 0x24) : 0;
 }
 
+// Game 1.2 at 0x591682 checks the current weapon's scope flag and
+// toggles camera 5. Follow that camera across hits, reloads and holstering
+// without changing the player's preferred walking view.
+static int scope_view(void) {
+    uint32_t game = player_game();
+    return game && MEM32(game + 0x5c) == SCOPE_VIEW;
+}
+
 // Keep the game's camera in the second chase mode while rendering the
 // cockpit. Cycling once exposes that chase view, then the original cycle
 // continues. No extra mode number is written to game memory or saves.
@@ -1076,7 +1088,7 @@ int quest_flare_uniforms(int matrix, const void *vertices, const float projectio
     float source[3], m[2][16];
     memcpy(source,hle_ptr(flareFrame+0x40),sizeof source);
     if (!flare_projection(m,tracked,views,trackingCamera,source,projection,
-                          .5f*(v[0].x+v[3].x),.5f*(v[0].y+v[3].y),width,height)) return 0;
+                          .5f*(v[0].x+v[3].x),.5f*(v[0].y+v[3].y),width,height,scopeFrame)) return 0;
     fam_glUniformMatrix4fv(matrix,2,GL_FALSE,&m[0][0]);
     return 1;
 }
@@ -1381,7 +1393,8 @@ static uint32_t camera_character(void) {
     uint32_t player = camera_player(game, mode);
     if (!player || mode == TOUCH_GUNNER) return player;
     // Input and the player tick can run before the first exterior draw.
-    if (MEM32(game + 0x5c) != WALK_VIEW || MEM32(game + 0x58) ||
+    uint32_t view = MEM32(game + 0x5c);
+    if ((view != WALK_VIEW && view != SCOPE_VIEW) || MEM32(game + 0x58) ||
         vehicle_transition(MEM32(player + 0x70))) return 0;
     return player;
 }
@@ -1406,7 +1419,7 @@ int quest_character_view(void) {
 }
 
 int quest_first_person(void) {
-    return !thirdPerson && quest_character_view();
+    return quest_character_view() && (!thirdPerson || scope_view());
 }
 
 static void swing_control(int walking, float *trigger, float dt) {
@@ -1434,7 +1447,7 @@ static int equipped(uint32_t player) {
 }
 
 int quest_block_fire(void) {
-    if (!stereo || thirdPerson) return 0;
+    if (!stereo || (thirdPerson && !scope_view())) return 0;
     uint32_t player = active_character();
     // Don't fire down the stock camera ray while waiting for attachment.
     if (!player) return fam_touch_mode() == TOUCH_GUNNER;
@@ -1468,7 +1481,10 @@ void __wrap_recomp_game_005FB060(void) {
         hideSpawnCar = fam_touch_mode() == TOUCH_CAR;
 
     int vrSight = stereo && quest_first_person();
-    uint32_t hidden = MEM32(flags) & ((stereo ? bars : 0) | (vrSight ? blood : 0) |
+    // Camera 5 sets 0x20000 at 0x5f322a. Its 4:3 mask (0x5fb56f)
+    // belongs on the flat screen only. Keep the other HUD draws intact.
+    const uint32_t scopeMask = 0x20000;
+    uint32_t hidden = MEM32(flags) & ((stereo ? bars | scopeMask : 0) | (vrSight ? blood : 0) |
                                      (vrSight || !display.crosshair ? sight : 0));
     if (display.crosshair && vrSight && (hidden & sight) &&
         !(MEM32(flags) & 0x801) && !(MEM32(player_game() + 0x64) & 8)) {
@@ -1592,7 +1608,7 @@ static void draw_reticle(void) {
     glDrawArrays(GL_POINTS, 0, 1);
 }
 
-// A multiview quad for menu focus, the frame counter, transitions and damage.
+// A multiview quad for menu focus, the frame counter, transitions, damage and scope.
 // Sizes in clip space are half extents about the centre.
 static void draw_panel(int kind, float rect[2][4], unsigned fps) {
     static GLuint program;
@@ -1606,7 +1622,7 @@ static void draw_panel(int kind, float rect[2][4], unsigned fps) {
             "uniform bool projected;uniform mat4 placement[2];uniform int style;"
             "void main(){vec4 b=box[gl_ViewID_OVR];"
             "vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.;"
-            "vec4 local=style==3?vec4(4.*p,2.,1.):vec4(p,0.,1.);"
+            "vec4 local=style>=3?vec4(4.*p,2.,1.):vec4(p,0.,1.);"
             "gl_Position=projected?placement[gl_ViewID_OVR]*local:vec4(b.xy+b.zw*p,0.,1.);"
             "uv=vec2(p.x,-p.y)*.5+.5;size=b.zw;}";
         const char *fs =
@@ -1614,6 +1630,28 @@ static void draw_panel(int kind, float rect[2][4], unsigned fps) {
             "in vec2 uv;flat in vec2 size;uniform int style;uniform uint digits[7];"
             "uniform float opacity;uniform vec3 impact;out vec4 color;"
             "void main(){"
+            " if(style==4){"
+            // Tangents about the common optical axis, independent of
+            // eye texture dimensions, IPD and the asymmetric lens centres.
+            "   vec2 d=(uv-.5)*4.; float r=length(d);"
+            "   if(r>.60){"
+            "     vec2 q=vec2(d.x,d.y-.648);"
+            "     ivec2 p=ivec2(floor(q/.006+vec2(6.,3.5)));"
+            "     bool lit=false;"
+            "     if(p.x>=0 && p.x<9 && p.y>=0 && p.y<7 && p.x%5<4)"
+            "       lit=((digits[p.x/5] >> uint(27-4*p.y-p.x%5)) & 1u)!=0u;"
+            "     float x=abs(q.x-.04);"
+            "     bool arrow=x<.011 && abs(abs(q.y)+x-.020)<.003;"
+            "     lit=lit || (arrow && (q.y<0.?digits[2]<8u:digits[2]>2u));"
+            "     color=vec4(lit?vec3(1.,.95,.78):vec3(0.),1.);return;}"
+            "   vec2 a=abs(d); float along=max(a.x,a.y), across=min(a.x,a.y);"
+            "   float line=across-(along>.16?.004:.0011);"
+            "   float tick=max(abs(mod(along+.025,.05)-.025)-.0013,across-.009);"
+            "   if(along>.025 && along<.16)line=min(line,tick);"
+            "   float ink=1.-smoothstep(-.0006,.0006,line);"
+            "   float edge=.6*smoothstep(.47,.60,r)+.4*smoothstep(.58,.60,r);"
+            "   float outline=.55*(1.-smoothstep(.0006,.002,line));"
+            "   color=vec4(vec3(outline>edge?1.-ink:0.),max(edge,max(ink,outline)));return;}"
             " if(style==3){"
             "   vec2 d=(uv-.5)*vec2(4.,-4.);"
             "   float r=length(d);"
@@ -1649,29 +1687,34 @@ static void draw_panel(int kind, float rect[2][4], unsigned fps) {
     glUseProgram(program);
     if (rect) glUniform4fv(box,2,&rect[0][0]);
     int mounted = kind==1 && quest_dashboard();
-    glUniform1i(projected,mounted || kind==3);
-    if (mounted || kind==3) {
+    glUniform1i(projected,mounted || kind>=3);
+    if (mounted || kind>=3) {
         float clip[2][16];
         if (mounted) dash_instrument(&dash,DASH_FPS,clip);
         else {
-            // One head-centred plane at 2 m, projected with each eye's
-            // actual FOV and offset. The bright arc sits 20 degrees off axis.
+            // Damage is on a plane at 2 m. The scope mask shares the
+            // optical image's centre but stays the same size at every zoom.
             const float projection[16] = {[10]=.5f};
             for (int i=0; i<2; ++i)
-                eye_projection(clip[i],tracked,&views[i],projection);
-            glUniform3fv(impact,1,damageScreen);
+                scene_projection(clip[i],tracked,&views[i],projection,kind==4);
+            if (kind==3) glUniform3fv(impact,1,damageScreen);
         }
         glUniformMatrix4fv(placement,2,GL_FALSE,&clip[0][0]);
     }
     glUniform1i(style,kind);
     if (kind==2) glUniform1f(opacity,door.opacity);
-    if (kind==1) {
+    if (kind==1 || kind==4) {
         // 4 by 7 bitmap glyphs, one hexadecimal digit per row.
         static const GLuint numbers[] = {0x6999996,0x2622227,0x691248f,0xe11611e,0x1399f11,
                                          0xf88e11e,0x688e996,0xf112244,0x6996996,0x6997116};
         GLuint text[7] = {0,0,numbers[fps%10],0,0xf88e888,0xe99e888,0x788611e};
         if (fps>=10) text[1]=numbers[fps/10%10];
         if (fps>=100) text[0]=numbers[fps/100%10];
+        if (kind==4) {
+            text[0]=numbers[scopeFrame];
+            text[1]=0x0096690; // small multiplication sign
+            text[2]=scopeFrame;
+        }
         glUniform1uiv(digits,7,text);
     }
     glDrawArrays(GL_TRIANGLE_STRIP,0,4);
@@ -1687,8 +1730,9 @@ static void draw_overlays(void) {
     if (!playing) rate = (FrameRate){0};
     int sight = trackedGun && reticleGap > 0 && quest_first_person();
     int hurt = damageScreen[2] > 0 && frameFade < 128 && !door.opacity && quest_first_person();
-    if (frameFade || door.opacity > 0) fps = 0;
-    if (!sight && !menu && !fps && !door.opacity && !hurt) return;
+    int scope = scopeFrame && stereo && mode == TOUCH_FOOT && !frameFade;
+    if (frameFade || door.opacity > 0 || scope) fps = 0;
+    if (!sight && !menu && !fps && !door.opacity && !hurt && !scope) return;
 
     GLint old, viewport[4], src, dst, equation;
     GLboolean mask[4];
@@ -1710,8 +1754,9 @@ static void draw_overlays(void) {
     glEnable(GL_BLEND);
     glBlendEquation(GL_FUNC_ADD);
     glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+    if (scope) draw_panel(4,NULL,0);
     if (hurt) draw_panel(3,NULL,0);
-    if (sight) draw_reticle();
+    if (sight && !scope) draw_reticle();
     if (menu) {
         float rect[2][4];
         menu_outline(rect[0],&focus);
@@ -2195,7 +2240,7 @@ void __wrap_recomp_game_005937B0(void) {
         fprintf(stderr,"[hit] remaining %.2f, HUD %u, splats %u, action %u\n",
                 MEMF(player+0x644),MEM32(0x6bf980+0x4210),MEM32(0x6bf980+0x4454),MEM32(player+0x40c));
     }
-    if (thirdPerson) {
+    if (thirdPerson && !scope_view()) {
         if (gunner && equipped(player)) keep_weapon_ready(player);
         __real_recomp_game_005937B0();
         analog_velocity(player);
@@ -2287,7 +2332,10 @@ void __wrap_recomp_ls3df_10062030(void) {
     memcpy(base, original, sizeof base);
     uint32_t model = player_pov(cam, base, actor, 1);
     XrPosef origin = view_origin();
-    tracked_camera(adjusted, base, origin, tracked);
+    XrPosef optical;
+    int scoped = model && scope_view() && right_pose(&optical);
+    tracked_camera(adjusted, base, origin, scoped ? optical : tracked);
+    if (scoped) level_scope(adjusted);
     if (test && levelTest)
         for(int i=0;i<3;i++)
             adjusted[12+i]+=base[i]*leanTest[0]+base[4+i]*leanTest[1]+base[8+i]*leanTest[2];
@@ -2301,7 +2349,7 @@ void __wrap_recomp_ls3df_10062030(void) {
             hidden = model;
             // Hand props such as the ones in Molotov Party have no end frame.
             uint32_t player = MEM32(player_game()+0xe4), root = MEM32(player+0x564);
-            if (root && MEM32(player+0x1e8) && (MEM32(root+0xac)&1)) {
+            if (!scoped && root && MEM32(player+0x1e8) && (MEM32(root+0xac)&1)) {
                 float pointer[16];
                 XrPosef pose;
                 int valid = right_pose(&pose);
@@ -2325,7 +2373,8 @@ void __wrap_recomp_ls3df_10062030(void) {
         memcpy(hle_ptr(cam + 0x144), &close, 4);
     }
     memcpy(hle_ptr(cam + 0x10), adjusted, sizeof adjusted);
-    float wide = visibility_fov(views), square = 1.f;
+    // Cull just beyond the circular aperture, with room for edge sprites.
+    float wide = scoped ? 2.f*atanf(.75f/scopeZoom) : visibility_fov(views), square = 1.f;
     memcpy(hle_ptr(cam + 0x140), &wide, 4);
     memcpy(hle_ptr(cam + 0x158), &square, 4);
     camera_call(cam, 0x1000b400); // projection
@@ -2390,7 +2439,16 @@ void __wrap_recomp_ls3df_10062030(void) {
     ItemFade fade = {.count=0};
     if (item.root) keep_item_visible(&fade,item.root);
     trackingCamera = adjusted;
-    spriteCamera = cutscene ? original : base;
+    scopeFrame = scoped ? scopeZoom : 0;
+    if (test) {
+        static int lastZoom;
+        if (lastZoom != scopeFrame || (scoped && testShot))
+            fprintf(stderr,"[scope] %dx from %s, origin %.3f %.3f %.3f axis %.5f %.5f %.5f\n",
+                    scopeFrame,thirdPerson ? "third" : "first",adjusted[12],adjusted[13],adjusted[14],
+                    adjusted[8],adjusted[9],adjusted[10]);
+        lastZoom = scopeFrame;
+    }
+    spriteCamera = cutscene ? original : scoped ? adjusted : base;
     if (cutscene) render_cutscene(original);
     else __real_recomp_ls3df_10062030();
     restore_grip(&grip);
@@ -2437,7 +2495,8 @@ int quest_view_matrices(float m[2][16], const float *projection, int inset) {
         // The LS3D camera already includes the head pose. Apply only the
         // physical per-eye offset and FOV in the vertex shader.
         for (int i = 0; i < 2; ++i)
-            eye_projection(m[i], trackingCamera || levelTest ? tracked : anchor, &views[i], projection);
+            scene_projection(m[i], trackingCamera || levelTest ? tracked : anchor,
+                             &views[i], projection, trackingCamera ? scopeFrame : 0);
         if (cabin && !dash.ready && dash_projection(projection)) dash_project(&dash,m);
     } else if (inset>=DASH_RADAR && dash.ready) {
         dash_instrument(&dash,inset,m);

@@ -66,13 +66,32 @@ static inline void eye_projection(float out[16], XrPosef base, const XrView *v, 
     }
 }
 
+// A rifle scope has one optical axis. Both eyes see the same image at
+// infinity. Keep each eye's cant and asymmetric FOV, but don't magnify
+// the eye separation or move the centre as the magnification changes.
+static inline void scene_projection(float out[16], XrPosef head, const XrView *eye,
+                                    const float *projection, int zoom) {
+    if (zoom) head.position = eye->pose.position;
+    eye_projection(out,head,eye,projection);
+    if (zoom > 1)
+        for (int i=0; i<8; ++i) out[i] *= zoom;
+}
+
+// Keep the horizon level without changing the controller's shot ray.
+static inline void level_scope(float camera[16]) {
+    float x=camera[8], y=camera[9], z=camera[10], h=hypotf(x,z);
+    if (h < .001f) return;
+    camera[0]=z/h; camera[1]=0; camera[2]=-x/h;
+    camera[4]=-x*y/h; camera[5]=h; camera[6]=-z*y/h;
+}
+
 // LS3D submits lens glows in window pixels with z=0 and rhw=1. Recover
 // the depth from the light frame. Map the quad centre to that point in
 // each eye and preserve its pixel proportions on the square VR frustum.
 static inline int flare_projection(float out[2][16], XrPosef head, const XrView eyes[2],
                                     const float camera[16], const float source[3],
                                     const float projection[16], float cx, float cy,
-                                    unsigned width, unsigned height) {
+                                    unsigned width, unsigned height, int zoom) {
     if (!width || !height || !(projection[0] > 0) || projection[11] < .5f) return 0;
     float d[3];
     for (int i=0; i<3; ++i) d[i] = source[i] - camera[12+i];
@@ -84,7 +103,7 @@ static inline int flare_projection(float out[2][16], XrPosef head, const XrView 
     float y = dot3(d,camera+4) - sy * (1 - (2*cy+1)/height);
     for (int i=0; i<2; ++i) {
         float p[16];
-        eye_projection(p,head,&eyes[i],projection);
+        scene_projection(p,head,&eyes[i],projection,zoom);
         for (int j=0; j<4; ++j) {
             out[i][j] = p[j]*sx;
             out[i][4+j] = p[4+j]*sy;

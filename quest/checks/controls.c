@@ -12,6 +12,7 @@ static FadeSkip skip;
 static int fading;
 static float axes[SDL_CONTROLLER_AXIS_MAX];
 static int switched, camera, flat;
+static int scoped, zoom;
 static int captured;
 
 void layout_finish(int key) {
@@ -57,7 +58,7 @@ static Uint32 frame(enum TouchMode mode, Uint32 ms, Uint32 keys, float x, float 
     touch_fade(&skip, &state, b, fading, ms);
     int character = (mode == TOUCH_FOOT || mode == TOUCH_GUNNER) && !flat;
     enum TouchClick click = touch_clicks(&state, b, axes, ms, character);
-    touch_modifier(&state, b, axes, ms, character);
+    touch_modifier(&state, b, axes, ms, character, scoped ? &zoom : NULL);
     switched += click == CLICK_SCREEN;
     camera += click == CLICK_VIEW;
     Uint32 result = 0;
@@ -320,6 +321,29 @@ int main(void) {
     assert(!frame(TOUCH_FOOT,16340,0,.8f,-.71f,0));
     assert(touch_snap(&state,axes,1)==1);
     assert(!frame(TOUCH_FOOT,16360,0,0,-1,0));
+
+    // One zoom step per flick, including at the limits. A held flick
+    // cannot turn into a weapon change when leaving the scope.
+    scoped=1;
+    zoom=4;
+    assert(!frame(TOUCH_FOOT,16361,0,0,-1,0) && zoom==4);
+    int steps[]={8,8,4,2,2,4};
+    for (int i=0; i<6; ++i) {
+        float y=i<2 || i==5 ? -1 : 1;
+        assert(!frame(TOUCH_FOOT,16362+3*i,0,0,0,0));
+        assert(!frame(TOUCH_FOOT,16363+3*i,0,.5f,y,0));
+        assert(!frame(TOUCH_FOOT,16364+3*i,0,0,y,0));
+        assert(zoom==steps[i] && !axes[2] && !axes[3]);
+    }
+    scoped=0;
+    assert(!frame(TOUCH_FOOT,16381,0,0,-1,0));
+    assert(!frame(TOUCH_FOOT,16382,0,0,0,0));
+    assert(frame(TOUCH_FOOT,16383,0,0,-1,0)==KEY(DPAD_RIGHT));
+    scoped=1;
+    assert(!frame(TOUCH_FOOT,16384,0,0,0,0));
+    assert(frame(TOUCH_FOOT,16385,KEY(X),0,-1,0)==KEY(DPAD_UP) && zoom==4);
+    assert(!frame(TOUCH_FOOT,16386,0,0,0,0));
+    scoped=0;
 
     // R3 tap changes view. Holding it or using both sticks must never do so.
     assert(!camera);

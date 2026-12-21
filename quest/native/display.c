@@ -303,7 +303,7 @@ void layout_labels(void) {
     if (!labels) return;
     static const char *const actions[LAYOUT_COUNT][TK_COUNT]={
         {"Climb / Jump","Reload","Map","Interact / Enter car","Inventory","Crouch",
-         "Scope (3rd person)","Fire / Attack","Toggle run","View / Objectives"},
+         "Toggle scope","Fire / Attack","Toggle run","View / Objectives"},
         {"Handbrake","Speed limiter","Map","Stop engine / Exit","Look left","Look right",
          "Brake / Reverse","Accelerate","Horn","Change camera"}
     };
@@ -341,7 +341,7 @@ void layout_labels(void) {
             strcpy(text[4],"Click both sticks to return to VR.");
         } else {
             strcpy(text[1],"Left stick to move. Right stick to turn.");
-            strcpy(text[2],"Right stick up / down to change weapons.");
+            strcpy(text[2],"Right stick up / down: weapons or scope zoom.");
             strcpy(text[4],"Hold the view button for objectives.");
         }
         snprintf(text[3],80,"%s + up / down to holster / drop.",map);

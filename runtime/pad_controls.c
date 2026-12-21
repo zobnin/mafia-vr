@@ -188,8 +188,6 @@ void __wrap_recomp_game_004F0620(void) {
     if (!table || !held || !pressed || MEM32(c + 0xb8) < table + NUM * 12 ||
         MEM32(c + 0xc8) < held + NUM * 4 || MEM32(c + 0xd8) < pressed + NUM * 4) return;
     int car = mode == TOUCH_CAR;
-    if (quest_first_person())
-        MEM32(held + C_SNIPER * 4) = MEM32(pressed + C_SNIPER * 4) = 0;
     if (quest_block_fire()) {
         for (int i=C_FIRE; i<=C_FIRE+SECOND; i++)
             MEM32(held+i*4) = MEM32(pressed+i*4) = 0;

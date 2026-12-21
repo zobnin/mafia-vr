@@ -68,7 +68,10 @@ QuestAxes quest_axes(void) {
 }
 static DoorView door;
 static CrouchView crouch;
-static ClimbView climbView;
+typedef struct {
+    uint32_t player, model, pose, ticks;
+} ClimbMotion;
+static ClimbMotion climb;
 static Dashboard dash;
 static FadeSkip skip;
 static int frameFade;
@@ -904,7 +907,7 @@ static int begin(int movie) {
     if (mode != TOUCH_FOOT || !quest_first_person()) {
         pendingTurn = 0;
         crouch = (CrouchView){0};
-        climbView = (ClimbView){0};
+        climb = (ClimbMotion){0};
     }
     if (previous != stereo) fprintf(stderr, "[xr] %s\n", stereo ? "stereo" : "panel");
     return 1;
@@ -1304,8 +1307,7 @@ static uint32_t player_pov(uint32_t camera, float base[16], float actor[16], int
         base[9] = 0; // Head pitch is entirely physical, including during recoil.
         face_player(base, direction);
         walking_view(base, actor, height, bodyYaw);
-        climb_view(&climbView, model, now, animation & 0x1ff, MEM32(player + 0x40c), actor+12, base);
-        if (test && rendering && (climbView.model || MEM32(player+0x40c) == 11 ||
+        if (test && rendering && (climb.model || MEM32(player+0x40c) == 11 ||
                                   (animation & 0x1ff) == 0x66 || (animation & 0x1ff) == 0x67))
             fprintf(stderr,"[jump] %u pose %#x root %.4f %.4f %.4f view %.4f %.4f %.4f\n",
                     now, animation, actor[12], actor[13], actor[14], base[12], base[13], base[14]);
@@ -2019,7 +2021,7 @@ void __wrap_recomp_game_00444D20(void) {
 
 // 0x40e890 returns elapsed time and total track length in milliseconds.
 // At 0x586f38 the low ledge scales a 0.6 m track, the high one a 1 m track.
-static ClimbView player_climb(uint32_t player, unsigned pose, const float start[3]) {
+static void log_climb(uint32_t player, unsigned pose) {
     uint32_t saved = g_ecx;
     g_esp -= 8;
     g_ecx = player + 0xbc;
@@ -2028,9 +2030,7 @@ static ClimbView player_climb(uint32_t player, unsigned pose, const float start[
     g_esp += 8;
     g_ecx = saved;
     float height = MEMF(player + 0x8c) * (pose == 0x68 ? .6f : 1.f);
-    if (test) fprintf(stderr, "[climb] pose %#x height %.3f duration %u\n", pose, height, duration);
-    return climb_start(MEM32(player + 0x68), MEM32(player_game() + 0x2b0c),
-                       pose, start, hle_ptr(player + 0x30), height, duration);
+    fprintf(stderr, "[climb] pose %#x height %.3f duration %u\n", pose, height, duration);
 }
 
 // The game advances the motion track at 0x572f0e and ticks the model
@@ -2038,19 +2038,21 @@ static ClimbView player_climb(uint32_t player, unsigned pose, const float start[
 // player tick (physics, weapon timers and input) at normal speed.
 extern void __real_recomp_game_0040F1B0(void);
 void __wrap_recomp_game_0040F1B0(void) {
-    uint32_t model = climbView.model;
-    if (model && !thirdPerson) {
-        uint32_t player = active_character();
-        if (player && g_ecx == player + 0xbc && MEM32(player + 0x68) == model &&
-            player_in_control(player) && MEM32(player + 0x40c) == 4 &&
-            (MEM32(player + 0x70) & 0x1ff) == climbView.pose) {
+    uint32_t player = climb.player;
+    if (player && g_ecx == player + 0xbc) {
+        if (thirdPerson || player != active_character() || !player_in_control(player) ||
+            MEM32(player + 0x68) != climb.model || MEM32(player + 0x40c) != 4 ||
+            (MEM32(player + 0x70) & 0x1ff) != climb.pose) {
+            climb = (ClimbMotion){0};
+        } else {
+            // Add half the elapsed time, carrying odd milliseconds across ticks.
             uint32_t dt = MEM32(g_esp + 4);
-            uint32_t before = climb_time(climbView.ticks);
-            climbView.ticks += dt;
-            uint32_t scaled = climb_time(climbView.ticks) - before;
-            MEM32(g_esp + 4) = scaled;
-            if (scaled > dt)
-                hle_call_guest(MEM32(MEM32(model) + 0x14), 2, (uint32_t[]){model, scaled - dt});
+            uint32_t before = climb.ticks / 2;
+            climb.ticks += dt;
+            uint32_t extra = climb.ticks / 2 - before;
+            MEM32(g_esp + 4) = dt + extra;
+            if (extra)
+                hle_call_guest(MEM32(MEM32(climb.model) + 0x14), 2, (uint32_t[]){climb.model, extra});
         }
     }
     __real_recomp_game_0040F1B0();
@@ -2078,8 +2080,6 @@ void __wrap_recomp_game_00586190(void) {
         g_esp += 4; // No jump or sideways roll while crouched.
         return;
     }
-    float start[3];
-    memcpy(start, hle_ptr(player + 0x24), sizeof start);
     MEM32(player + 0x70) = 5;
     __real_recomp_game_00586190();
     if (MEM32(player + 0x70) == 5) MEM32(player + 0x70) = animation;
@@ -2094,7 +2094,8 @@ void __wrap_recomp_game_00586190(void) {
         if (test) fprintf(stderr, "[launch] pose %#x stick %.3f %.3f speed %.3f %.3f\n",
                           pose, touch.jump_x, touch.jump_y, velocity[0], velocity[2]);
     } else if (action == 4 && (result == 0x68 || result == 0x69)) {
-        climbView = player_climb(player, result, start);
+        climb = (ClimbMotion){.player=player, .model=MEM32(player + 0x68), .pose=result};
+        if (test) log_climb(player, result);
     }
 }
 

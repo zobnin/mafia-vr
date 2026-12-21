@@ -721,7 +721,7 @@ static void jump_launch(void) {
         jump(PLAYER, idle | 0x4000, 1);
         assert(jumpSelector == 5 && MEM32(PLAYER + 0x70) == 0x61);
         assert(MEMF(PLAYER + 0x420) == -2.4f && MEMF(PLAYER + 0x424) == 6.f);
-        assert(MEMF(PLAYER + 0x428) == 3.2f && !climbView.model);
+        assert(MEMF(PLAYER + 0x428) == 3.2f && !climb.model);
     }
     // All eight directions share the same range. Reversing the stick
     // on the launch frame must not use the previous walking direction.
@@ -809,21 +809,25 @@ static void climb_timing(void) {
     jump(PLAYER, 1, 1);
     motionMs = modelMs = 0;
     motion_step(0xc000, 13); // Another actor.
+    assert(climb.model == MODEL && !climb.ticks);
     MEM8(PLAYER + 0xada) = 1;
     motion_step(PLAYER, 13);
+    assert(!climb.model);
     MEM8(PLAYER + 0xada) = 0;
+    jump(PLAYER, 1, 1);
     thirdPerson = 1;
     motion_step(PLAYER, 13);
+    assert(!climb.model);
     thirdPerson = 0;
+    jump(PLAYER, 1, 1);
     MEM32(PLAYER + 0x70) = 0xa3; // A throw also uses action 4.
     motion_step(PLAYER, 13);
-    assert(motionMs == 52 && modelMs == 52 && !climbView.ticks);
-    MEM32(PLAYER + 0x70) = jumpPose;
+    assert(motionMs == 52 && modelMs == 52 && !climb.model);
+    jump(PLAYER, 1, 1);
     motion_step(PLAYER, 13);
     motion_step(PLAYER, 0);
     motion_step(PLAYER, 15);
-    assert(motionMs == 94 && modelMs == 94 && climbView.ticks == 28);
-    climbView = (ClimbView){0};
+    assert(motionMs == 94 && modelMs == 94 && climb.ticks == 28);
 }
 
 static void jump_camera(void) {
@@ -839,9 +843,8 @@ static void jump_camera(void) {
         MEMF(PLAYER + 0x8c) = jumpPose == 0x68 ? 1.f : 1.2f;
         MEM32(GAME + 0x2b0c) = 100;
         jump(PLAYER, 1, 1);
-        assert(climbView.model == MODEL && climbView.duration == duration);
+        assert(climb.model == MODEL && climb.pose == jumpPose && !climb.ticks);
         assert(!MEMF(PLAYER + 0x420) && !MEMF(PLAYER + 0x428));
-        float lastHeight = 1.68f, lastTravel = 0;
         motionMs = modelMs = 0;
         unsigned release = jumpPose == 0x68 ? 500 : 900;
         for (unsigned t=0; t<=duration+500; t+=10) {
@@ -865,41 +868,38 @@ static void jump_camera(void) {
             assert(player_pov(CAM, base, actor, 1) == MODEL);
             assert(!memcmp(aim, base, sizeof base));
             assert(actor[12] == x && actor[13] == y && actor[14] == z);
-            assert(fabsf(base[12]) < .0001f);
-            assert(base[14] >= lastTravel - .00001f);
-            assert(base[13] >= lastHeight - .00001f && base[13]-lastHeight < .018f);
-            // At 1.5x the eyes reach half height a third of the way
-            // through the original duration, within one simulation step.
-            if (t <= duration/3 && t+10 > duration/3)
-                assert(fabsf(base[13]-1.68f-height*.5f) < .01f);
-            lastHeight = base[13];
-            lastTravel = base[14];
+            // Keep the track's dip, sideways sway and backward rock in
+            // both the aim and the rendered view, even as control returns.
+            assert(fabsf(base[12] - x) < .0001f);
+            assert(fabsf(base[13] - y - 1.68f) < .0001f);
+            assert(fabsf(base[14] - z - .12f) < .0001f);
         }
-        assert(!climbView.model && fabsf(base[13] - 1.68f - height) < .0001f);
+        assert(!climb.model && fabsf(base[13] - 1.68f - height) < .0001f);
         assert(fabsf(base[14] - .82f) < .0001f);
         MEMF(MODEL + 0x44) = MEMF(MODEL + 0x48) = 0;
+
+        // Third person keeps the game's camera and animation speed.
+        thirdPerson = 1;
+        jump(PLAYER, 1, 1);
+        assert(jumpSelector == 1 && !climb.model);
+        motionMs = modelMs = 0;
+        motion_step(PLAYER, 13);
+        assert(motionMs == 13 && modelMs == 13);
+        fam_mat_identity(base);
+        assert(!player_pov(CAM, base, actor, 1));
+        assert(!base[12] && !base[13] && !base[14]);
+        thirdPerson = 0;
     }
     MEM32(MODEL) = original;
-    // A short sidestep during the blend to idle releases the correction.
-    const float start[3] = {0}, forward[3] = {1,0,0}, offset[3] = {0,0,.1f};
-    ClimbView v = climb_start(MODEL, 0, 0x68, start, forward, .6f, 1000);
-    float previous = 0;
-    for (unsigned ms=20; ms<=440; ms+=20) {
-        memcpy(base+12, offset, sizeof offset);
-        climb_view(&v, MODEL, ms, 1, ms==160 ? 2 : 1, offset, base);
-        assert(base[14] >= previous && base[14] - previous < .03f);
-        previous = base[14];
-    }
-    assert(!v.model && previous == .1f);
     jumpPose = 0x5f;
     thirdPerson = 1;
     jump(PLAYER, 1, 1);
     thirdPerson = 0;
     jump(0xc000, 1, 1);
-    assert(!climbView.model);
+    assert(!climb.model);
     jumpPose = 0x61;
     jump(PLAYER, 5, 1);
-    assert(!climbView.model); // Running jumps already follow the physics.
+    assert(!climb.model); // Running jumps already follow the physics.
     jumpPose = 0;
     MEM32(PLAYER + 0x70) = 0x67;
     MEM32(PLAYER + 0x40c) = 5;

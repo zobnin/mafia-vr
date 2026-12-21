@@ -183,8 +183,8 @@ In both views, takeoff and landing cause no controller vibration.
 
 In either view, face a climbable ledge and press A to climb onto it.
 In first person, Tommy climbs at 1.5 times the original speed. On a
-high ledge you can move again after about 0.9 seconds. The camera rises
-smoothly without following Tommy's initial dip or rocking backwards.
+high ledge you can move again after about 0.9 seconds. The camera follows
+Tommy as he dips, pulls himself up and rocks back.
 
 To leave a car, come to a stop and release the accelerator. Press Y on the
 left controller to switch off the engine, then press Y again to get out.
@@ -562,8 +562,9 @@ in `[fps]`. Each jump should enter action 11, pose `0x61`, cover about
 and no `[haptic]` pulse, then fire to check recoil. Repeat `a` facing a
 ledge. The duration in `[climb]` is the original track length. For a
 1600 ms track, check that `[fps]` leaves action 4 after about 900 ms
-and that holding the stick resumes movement immediately. The camera
-positions in `[jump]` should rise smoothly through the dip in the animation.
+and that holding the stick resumes movement immediately. For both low
+and high ledges, check that `view` in `[jump]` follows the dip and backward
+motion of `root`, with the eyes 1.68 m above it.
 In first person, `hurt 90` previews a hit from the right without changing
 health. Use `hurt -90`, `hurt 0` and `hurt 180` for left, front and rear.
 Use `hurt` without an angle for damage from an unknown source.

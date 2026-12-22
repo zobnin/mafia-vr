@@ -477,7 +477,7 @@ static void start_renderer(void) {
 }
 
 static int r3;
-static XrVector2f rightStick;
+static XrVector2f leftStick, rightStick;
 static Sint16 padRightX;
 static int stickActive = 1;
 static XrResult syncResult = XR_SUCCESS;
@@ -513,6 +513,9 @@ XrResult xrGetActionStateVector2f(XrSession s, const XrActionStateGetInfo *info,
     if (info->action == actions[RS]) {
         v->isActive = stickActive;
         v->currentState = rightStick;
+    } else if (info->action == actions[LS]) {
+        v->isActive = 1;
+        v->currentState = leftStick;
     }
     return XR_SUCCESS;
 }
@@ -1427,17 +1430,24 @@ static void third_person_turn_frame(void) {
     controls_restore(&display,1,-1);
 }
 
-static void trigger_state(int allowed) {
-    // Inject a trigger press into the game's controls table. Both the
-    // held value and the leading edge must follow tracking availability.
+static const uint32_t table = 0x10000, held = 0x11000, pressed = 0x12000;
+static void control_table(void) {
     g_ecx = 0x647c30;
-    const uint32_t table = 0x10000, held = 0x11000, pressed = 0x12000;
+    memset(hle_ptr(table), 0, NUM * 12);
+    memset(hle_ptr(held), 0, NUM * 4);
+    memset(hle_ptr(pressed), 0, NUM * 4);
     MEM32(g_ecx + 0xb4) = table;
     MEM32(g_ecx + 0xb8) = table + NUM * 12;
     MEM32(g_ecx + 0xc4) = held;
     MEM32(g_ecx + 0xc8) = held + NUM * 4;
     MEM32(g_ecx + 0xd4) = pressed;
     MEM32(g_ecx + 0xd8) = pressed + NUM * 4;
+}
+
+static void trigger_state(int allowed) {
+    // Inject a trigger press into the game's controls table. Both the
+    // held value and the leading edge must follow tracking availability.
+    control_table();
     // RT is bound to both fire and gas. B reloads on the gunner layout.
     set(table, &(pad_bind){C_FIRE+SECOND, BTN(B_RT), 0});
     set(table, &(pad_bind){C_ACCELERATE+SECOND, AX_RT, HALF_POS});
@@ -1452,6 +1462,82 @@ static void trigger_state(int allowed) {
     assert(MEMF(held + C_RELOAD*4) == 1 && MEMF(pressed + C_RELOAD*4) == 1);
     assert(MEMF(held + C_SNIPER*4) == 1 && MEMF(pressed + C_SNIPER*4) == 1);
     assert(!MEMF(held + (C_ACCELERATE+SECOND)*4) && !MEMF(pressed + (C_ACCELERATE+SECOND)*4));
+}
+
+// At 0x59456b the interaction probe is .8 m ahead. Compare it to the
+// open door's local centre and squared radius from metro13 in 19-02.
+static int facing_wagon_exit(void) {
+    float dx = .350f + .8f*MEMF(PLAYER+0x30) - .921f;
+    float dz = -2.887f + .8f*MEMF(PLAYER+0x38) + 2.884f;
+    return dx*dx + dz*dz < .8f;
+}
+
+static void wagon_exit(void) {
+    // mise19-mesto, metro13. Tommy faces local -X after boarding.
+    // The open door is at +.921 m, behind him. The train faces world -Z.
+    const uint32_t wagon = 0x14000, carriage = 0x16000;
+    MEM32(PLAYER + 0x98) = wagon;
+    MEM32(wagon + 0x10) = 8;
+    MEM32(GAME + 0x4c) = MEM32(CAM + 0x120) = carriage;
+    MEM32(GAME + 0x5c) = WAGON_VIEW;
+    MEM32(carriage + 0xac) = 0x21;
+    fam_mat_identity(hle_ptr(carriage + 0x10));
+    MEMF(carriage + 0x10) = MEMF(carriage + 0x38) = -1;
+    mode = player_controls(wagon, 0, WAGON_VIEW, 0, "mise19-mesto");
+    assert(!quest_character_view()); // Wait for the actor to attach too.
+    MEM32(MODEL + 0x120) = carriage;
+    MEM32(PLAYER + 0x70) = 0x140;
+    assert(!quest_character_view());
+    MEM32(PLAYER + 0x70) = 1;
+    MEMF(PLAYER + 0x30) = -1;
+    MEMF(PLAYER + 0x38) = 0;
+    display.snap_degrees = 45;
+    thirdPerson = 1;
+    tracked = identity;
+    step(0);
+    assert(quest_first_person() && tickCamera[8] == 1 && !facing_wagon_exit());
+    step(1);
+    step(0);
+    assert(thirdPerson && quest_first_person());
+    // Physical yaw follows the body exactly once in the moving frame.
+    tracked = yaw_origin(identity, -.78539816f);
+    step(0);
+    assert(fabsf(heading()+45) < .001f && fabsf(tickCamera[8]-.707107f) < .001f);
+    tracked = identity;
+    step(0);
+    for (int i=0; i<4; ++i) {
+        rightStick.x = 1;
+        step(0);
+        rightStick.x = 0;
+        step(0);
+    }
+    assert(fabsf(heading()-90) < .001f && tickCamera[8] < -.999f && !padRightX);
+    assert(facing_wagon_exit());
+
+    leftStick.y = .6f;
+    step(0);
+    control_table();
+    for (unsigned i=0; i<sizeof k_foot/sizeof *k_foot; ++i) set(table, &k_foot[i]);
+    for (unsigned i=0; i<sizeof k_car/sizeof *k_car; ++i) set(table, &k_car[i]);
+    MEMF(pressed+(C_ACTION+SECOND)*4) = MEMF(held+(C_STEER_LEFT+SECOND)*4) = 1;
+    __wrap_recomp_game_004F0620();
+    assert(fam_analog_walk() && MEMF(held+(C_FORWARD+SECOND)*4) == 1);
+    assert(MEMF(pressed+(C_ACTION+SECOND)*4) == 1 && !MEMF(held+(C_STEER_LEFT+SECOND)*4));
+    MEM32(PLAYER+0x40c) = 2;
+    MEMF(PLAYER+0x420) = 3;
+    step(0);
+    assert(MEMF(PLAYER+0x420)>0 && MEMF(PLAYER+0x420)<3 && fabsf(MEMF(PLAYER+0x428))<.001f);
+
+    MEM32(PLAYER + 0x70) = 0x141;
+    assert(!quest_character_view());
+    MEM32(PLAYER + 0x98) = MEM32(GAME + 0x4c) = MEM32(CAM + 0x120) = MEM32(MODEL + 0x120) = 0;
+    MEM32(GAME + 0x5c) = WALK_VIEW;
+    MEM32(PLAYER + 0x70) = MEM32(PLAYER + 0x40c) = 1;
+    assert(quest_character_view() && !quest_first_person());
+    thirdPerson = analog_walk = 0;
+    leftStick.y = touch.walk_y = 0;
+    MEMF(PLAYER+0x30) = MEMF(PLAYER+0x420) = MEMF(PLAYER+0x428) = 0;
+    MEMF(PLAYER+0x38) = 1;
 }
 
 static void check_fire(XrSpaceLocationFlags flags, int allowed) {
@@ -1854,6 +1940,7 @@ int main(void) {
     foot_actions();
     camera_switch();
     apartment_camera();
+    wagon_exit();
     for (int third = 0; third < 2; ++third) {
         assert(thirdPerson == third);
         scripted_turns();

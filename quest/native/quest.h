@@ -33,7 +33,7 @@ typedef struct {
 } MenuFocus;
 int fam_menu_focus(MenuFocus *focus);
 enum TouchMode { TOUCH_MENU, TOUCH_FOOT, TOUCH_CAR, TOUCH_CUTSCENE, TOUCH_GUNNER };
-enum { WALK_VIEW = 1, SCOPE_VIEW = 5, DOOR_VIEW = 7, CHASE_VIEW = 8 };
+enum { WALK_VIEW = 1, SCOPE_VIEW = 5, DOOR_VIEW = 7, CHASE_VIEW = 8, WAGON_VIEW = 17 };
 
 static inline int airport_mission(const char *mission) {
     return mission && !strcasecmp(mission, "mise16-letiste");
@@ -46,7 +46,9 @@ static inline int airport_mission(const char *mission) {
 static inline enum TouchMode player_controls(uint32_t vehicle, uint32_t seat,
                                              uint32_t cameraMode, uint32_t drivingTarget,
                                              const char *mission) {
-    if (!vehicle) return TOUCH_FOOT;
+    // 0x5ed1e0 attaches camera 17 to the wagon. The player still uses
+    // the walking handler (0x593a13) and the usual action key (0x593f10).
+    if (!vehicle || (cameraMode == WAGON_VIEW && !drivingTarget)) return TOUCH_FOOT;
     if (seat == UINT32_MAX && cameraMode == 23 && !drivingTarget) return TOUCH_GUNNER;
     if (seat >= 1 && seat <= 3 && drivingTarget == vehicle && cameraMode == CHASE_VIEW &&
         airport_mission(mission)) return TOUCH_GUNNER;

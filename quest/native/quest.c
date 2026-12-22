@@ -47,6 +47,7 @@ static void swing_control(int walking, float *trigger, float dt);
 static uint32_t active_character(void);
 static int player_in_control(uint32_t player);
 static int scope_view(void);
+static int fixed_first_person(void);
 static float testYaw, testPitch, testReach, testSide;
 static XrPosef seriesOrigin;
 static XrPosef tracking_origin(void);
@@ -497,7 +498,7 @@ static void sample_input(int *b, float *axis) {
         anchored = 0;
         if (touch.mode == TOUCH_MENU) layout_labels();
     }
-    if (click == CLICK_VIEW && !scoped) {
+    if (click == CLICK_VIEW && !fixed_first_person()) {
         thirdPerson = !thirdPerson;
         pendingTurn = 0;
         if (test) fprintf(stderr,"[pov] %s camera %s person\n",
@@ -508,7 +509,7 @@ static void sample_input(int *b, float *axis) {
     last = frame.predictedDisplayTime;
     int walking = character && touch.mode == TOUCH_FOOT && !display.flat;
     int controlled = walking && player_in_control(character);
-    swing_control(controlled && (!thirdPerson || scoped), &axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT], dt);
+    swing_control(controlled && (!thirdPerson || fixed_first_person()), &axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT], dt);
     dt = fmaxf(.001f, fminf(dt, .05f));
     if (walking && !display.snap_degrees) {
         pendingTurn = touch_smooth_turn(axis[SDL_CONTROLLER_AXIS_RIGHTX], rightY, dt);
@@ -1014,6 +1015,13 @@ static int scope_view(void) {
     return game && MEM32(game + 0x5c) == SCOPE_VIEW;
 }
 
+// Like the scope, the wagon has only an eye-level camera (0x5f10a6).
+// Keep the selected walking view for when Tommy steps out.
+static int fixed_first_person(void) {
+    uint32_t game = player_game(), view = game ? MEM32(game + 0x5c) : 0;
+    return view == SCOPE_VIEW || view == WAGON_VIEW;
+}
+
 // Keep the game's camera in the second chase mode while rendering the
 // cockpit. Cycling once exposes that chase view, then the original cycle
 // continues. No extra mode number is written to game memory or saves.
@@ -1259,7 +1267,13 @@ static uint32_t camera_player(uint32_t game, enum TouchMode mode) {
     uint32_t player = MEM32(game + 0xe4);
     if (!camera || !player || MEM32(game + 0x54) != player || !MEM32(player + 0x68)) return 0;
     // Input, aiming and rendering must agree on the current vehicle.
-    if (mode == TOUCH_GUNNER) {
+    if (MEM32(game + 0x5c) == WAGON_VIEW) {
+        // The camera and Tommy must both be inside the same carriage.
+        // A trailing carriage has its own frame, separate from the engine.
+        uint32_t wagon = MEM32(player + 0x98), parent = MEM32(game + 0x4c);
+        if (mode != TOUCH_FOOT || !wagon || MEM32(wagon + 0x10) != 8 || !parent ||
+            MEM32(camera + 0x120) != parent || MEM32(MEM32(player + 0x68) + 0x120) != parent) return 0;
+    } else if (mode == TOUCH_GUNNER) {
         uint32_t car = MEM32(game + 0x58);
         if (car) {
             uint32_t chassis = MEM32(car + 0x68);
@@ -1293,9 +1307,11 @@ static uint32_t player_pov(uint32_t camera, float base[16], float actor[16], int
         if (attached) seated_view(base, vehicle, actor, .90f, 0);
         return model;
     }
-    if ((car && car != attached) || (attached && MEM32(attached + 0x10) != 4)) return 0;
+    uint32_t cameraMode = MEM32(game + 0x5c);
+    if (cameraMode != WAGON_VIEW && car && car != attached) return 0;
+    if (attached && MEM32(attached + 0x10) != 4) return 0;
     uint32_t animation = MEM32(player + 0x70);
-    enum PlayerView view = player_view(MEM32(game + 0x5c), car != 0, attached != 0,
+    enum PlayerView view = player_view(cameraMode, car != 0, attached != 0,
                                        cockpit, thirdPerson, animation);
     if (view == WALKING && apartment_animation(player)) view = NATIVE_VIEW;
     if (rendering) {
@@ -1330,6 +1346,13 @@ static uint32_t player_pov(uint32_t camera, float base[16], float actor[16], int
         float height = walking_height(&crouch, model, now, MEM8(player + 0x1e4));
         float direction[3];
         memcpy(direction, hle_ptr(player + 0x30), sizeof direction);
+        if (cameraMode == WAGON_VIEW) {
+            // Walking and turning use local coordinates. Only the camera
+            // needs the world heading, including this frame's stick turn.
+            float wagon[16], x = direction[0], z = direction[2];
+            frame_matrix(MEM32(game + 0x4c), wagon);
+            for (int i=0; i<3; ++i) direction[i] = x*wagon[i] + z*wagon[8+i];
+        }
         base[9] = 0; // Head pitch is entirely physical, including during recoil.
         face_player(base, direction);
         walking_view(base, actor, height, bodyYaw);
@@ -1398,7 +1421,7 @@ static uint32_t camera_character(void) {
     if (!player || mode == TOUCH_GUNNER) return player;
     // Input and the player tick can run before the first exterior draw.
     uint32_t view = MEM32(game + 0x5c);
-    if ((view != WALK_VIEW && view != SCOPE_VIEW) || MEM32(game + 0x58) ||
+    if ((view != WALK_VIEW && view != SCOPE_VIEW && view != WAGON_VIEW) || MEM32(game + 0x58) ||
         vehicle_transition(MEM32(player + 0x70))) return 0;
     return player;
 }
@@ -1445,7 +1468,7 @@ int quest_character_view(void) {
 }
 
 int quest_first_person(void) {
-    return quest_character_view() && (!thirdPerson || scope_view());
+    return quest_character_view() && (!thirdPerson || fixed_first_person());
 }
 
 static void swing_control(int walking, float *trigger, float dt) {
@@ -1475,12 +1498,12 @@ static int equipped(uint32_t player) {
 // Only the selected exterior walking view uses the headset to aim.
 // Temporary exterior shots, vehicle gunners and the scope keep their controls.
 static int head_aim(uint32_t player) {
-    return player && thirdPerson && !scope_view() && fam_touch_mode() == TOUCH_FOOT &&
+    return player && thirdPerson && !fixed_first_person() && fam_touch_mode() == TOUCH_FOOT &&
            player_in_control(player) && equipped(player);
 }
 
 int quest_block_fire(void) {
-    if (!stereo || (thirdPerson && !scope_view())) return 0;
+    if (!stereo || (thirdPerson && !fixed_first_person())) return 0;
     uint32_t player = active_character();
     // Don't fire down the stock camera ray while waiting for attachment.
     if (!player) return fam_touch_mode() == TOUCH_GUNNER;
@@ -2203,7 +2226,7 @@ static void keep_item_visible(ItemFade *saved, uint32_t node) {
 // Both on-foot views use the same analog speed. In third person the
 // game's camera and player tick determine the heading.
 static void analog_velocity(uint32_t player) {
-    if (fam_analog_walk() && MEM32(player+0x40c) == 2 && !MEM32(player+0x98) &&
+    if (fam_analog_walk() && MEM32(player+0x40c) == 2 && fam_touch_mode() == TOUCH_FOOT &&
         (touch.walk_x || touch.walk_y)) {
         float velocity[3], direction[3];
         memcpy(direction, hle_ptr(player+0x30), sizeof direction);
@@ -2428,7 +2451,7 @@ void __wrap_recomp_game_005937B0(void) {
     }
     // Both walking views turn Tommy with the stick. In third person
     // keep the last physical yaw so head motion remains free for aiming.
-    int exterior = thirdPerson && !scope_view();
+    int exterior = thirdPerson && !fixed_first_person();
     float yaw = bodyYaw;
     if (gunner) yaw = 0;
     else if (!exterior) yaw = head_yaw(tracking_origin(), tracked, bodyYaw);

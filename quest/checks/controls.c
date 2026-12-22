@@ -137,7 +137,9 @@ static void gunner_tests(void) {
     assert(player_controls(42, 0, 23, 0, NULL) == TOUCH_CAR);
     assert(player_controls(42, UINT32_MAX, 8, 42, NULL) == TOUCH_CAR);
     assert(player_controls(42, UINT32_MAX, 23, 42, NULL) == TOUCH_CAR);
-    assert(player_controls(42, UINT32_MAX, 17, 0, NULL) == TOUCH_CAR);
+    assert(player_controls(42, 0, WAGON_VIEW, 0, "mise19-mesto") == TOUCH_FOOT);
+    assert(player_controls(42, UINT32_MAX, WAGON_VIEW, 0, NULL) == TOUCH_FOOT);
+    assert(player_controls(42, 0, WAGON_VIEW, 42, NULL) == TOUCH_CAR);
 
     const char *airport = "mise16-letiste";
     assert(player_controls(42, 0, CHASE_VIEW, 42, airport) == TOUCH_CAR);

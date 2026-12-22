@@ -197,6 +197,11 @@ truck bed, toward the cab for the first crate. When the arrow changes
 to a button, press it to put the crate down. Both VR views show your
 current **Interact** binding (Y by default).
 
+Inside the elevated train, use the left stick to walk and the right
+stick to turn. The view stays in first person until you get off.
+At a stop, stand near an open door, face it and press **Interact**
+(Y by default). Stepping onto the platform restores your walking view.
+
 To leave a car, come to a stop and release the accelerator. Press Y on the
 left controller to switch off the engine, then press Y again to get out.
 If the engine is already off, one press is enough. Click both sticks

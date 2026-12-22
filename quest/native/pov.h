@@ -77,6 +77,8 @@ static inline int vehicle_transition(uint32_t animation) {
 static inline enum PlayerView player_view(int mode, int seated, int attached, int cockpit,
                                           int thirdPerson, uint32_t animation) {
     if (mode == DOOR_VIEW && attached) return THROUGH_DOOR;
+    if (mode == WAGON_VIEW && seated && !attached)
+        return vehicle_transition(animation) ? THROUGH_DOOR : WALKING;
     if ((mode == WALK_VIEW || mode == CHASE_VIEW) && vehicle_transition(animation)) return THROUGH_DOOR;
     if (mode == CHASE_VIEW && seated && attached && cockpit) return SEATED;
     if ((mode == SCOPE_VIEW || (mode == WALK_VIEW && !thirdPerson)) && !seated && !attached) return WALKING;

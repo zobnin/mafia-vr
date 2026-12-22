@@ -1132,7 +1132,7 @@ static void scripted_turns(void) {
     MEM8(PLAYER + 0xada) = 1;
     rightStick.x = 1;
     input();
-    assert(quest_first_person() && !pendingTurn);
+    assert(quest_character_view() && !pendingTurn);
     MEM8(PLAYER + 0xada) = 0;
     step(0); // Still held.
     rightStick.x = 0;
@@ -1162,12 +1162,17 @@ static void stick_turns(void) {
         display.snap_degrees = degrees;
         rightStick.x = 1;
         step(0);
+        assert(MEM8(GAME + 0xb0) == thirdPerson);
+        MEM8(GAME + 0xb0) = 0; // The native camera consumes its reset flag.
         step(0);
+        assert(!MEM8(GAME + 0xb0));
         assert(!padRightX && fabsf(heading() - degrees) < .001f);
         rightStick.x = 0;
         step(0);
         rightStick.x = -1;
         step(0);
+        assert(MEM8(GAME + 0xb0) == thirdPerson);
+        MEM8(GAME + 0xb0) = 0;
         rightStick.x = 0;
         step(0);
         assert(fabsf(heading()) < .001f);
@@ -1180,6 +1185,7 @@ static void stick_turns(void) {
         frame.predictedDisplayPeriod = 1000000000 / rates[i];
         rightStick.x = 1;
         for (int j = 0; j < rates[i]; ++j) step(0);
+        assert(!MEM8(GAME + 0xb0));
         assert(!padRightX && fabsf(heading() - 120) < .001f);
         g_ecx = PLAYER;
         __wrap_recomp_game_005937B0(); // Extra tick without a new XR sample.
@@ -1217,16 +1223,31 @@ static void stick_turns(void) {
     step(0);
     assert(fabsf(heading()) < .001f);
     rightStick.x = 0;
-    step(1);
     step(0);
-    // Third person still sends the original horizontal axis to the game.
+    controls_restore(&display,1,-1);
+}
+
+static void third_person_turn_frame(void) {
+    // Include begin() between the stick sample and the player tick. A
+    // physical turn should affect aim without adding to the stick angle.
+    thirdPerson = 1;
+    display.snap_degrees = 30;
+    headPose = yaw_origin(anchor, -.78539816f);
     rightStick.x = 1;
-    step(0);
-    assert(thirdPerson && padRightX == 32767 && fabsf(heading()) < .001f);
-    rightStick.x = 0;
+    visible_frame();
+    assert(!padRightX && pendingTurn == 30);
+    g_ecx = PLAYER;
+    __wrap_recomp_game_005937B0();
+    assert(!pendingTurn && MEM8(GAME + 0xb0) && fabsf(heading() - 30) < .001f);
+    MEM8(GAME + 0xb0) = 0;
+    assert(fabsf(head_yaw(view_origin(), tracked, 0) - .78539816f) < .001f);
+    // Switch back with the stick still held. Only the head yaw is new.
     step(1);
     step(0);
-    assert(!thirdPerson);
+    assert(!thirdPerson && fabsf(heading() - 75) < .001f);
+    rightStick.x = 0;
+    headPose = anchor;
+    visible_frame();
     controls_restore(&display,1,-1);
 }
 
@@ -1655,8 +1676,14 @@ int main(void) {
     foot_actions();
     camera_switch();
     apartment_camera();
-    scripted_turns();
-    stick_turns();
+    for (int third = 0; third < 2; ++third) {
+        assert(thirdPerson == third);
+        scripted_turns();
+        stick_turns();
+        step(1);
+        step(0);
+    }
+    assert(!thirdPerson);
     gunner_camera();
     takeoff_timer();
     airport_camera();
@@ -1671,6 +1698,7 @@ int main(void) {
     nextTime = frame.predictedDisplayTime + frame.predictedDisplayPeriod;
     start_renderer();
     recenter();
+    third_person_turn_frame();
     hidden_frames();
     puts("Quest OpenXR checks passed");
 }

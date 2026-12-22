@@ -270,7 +270,7 @@ static void vr_settings(uint32_t menu, uint32_t reset, uint32_t back) {
     show_row(divider,133);
     show_row(controls,140);
     show_row(footer,235);
-    const char *captions[]={"Resolution","Refresh Rate","Lens Flare","1st Person Turn","Crosshair"};
+    const char *captions[]={"Resolution","Refresh Rate","Lens Flare","Stick Turning","Crosshair"};
     const float rows[]={42,72,102,172,202};
     for (unsigned i=0;i<VR_COUNT;++i) {
         uint32_t caption=item_by_id(menu,201+i), value=item_by_id(menu,RESOLUTION+i);

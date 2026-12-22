@@ -216,15 +216,25 @@ static void stick(SDL_GameControllerAxis ax, SDL_GameControllerAxis ay, int32_t 
     float k = (m > 1.f ? 1.f : m) - dz; k = k / (1.f - dz) / m;
     *ox = (int32_t)(x * k * 10000.f); *oy = (int32_t)(y * k * 10000.f);
 }
+static void right_stick(int32_t *x, int32_t *y) {
+#ifdef FAMILIA_QUEST
+    /* Keep VR turns out of both DirectInput and mouse look. An exterior
+     * vehicle gunner still aims with the original stick axes. */
+    enum TouchMode mode = fam_touch_mode();
+    if (mode == TOUCH_CAR || (mode == TOUCH_FOOT && quest_character_view()) ||
+        (mode == TOUCH_GUNNER && quest_first_person())) {
+        *x = *y = 0;
+        return;
+    }
+#endif
+    stick(SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY, x, y);
+}
 int fam_pad_present(void) { return g_pad != NULL; }
 void fam_pad_read(fam_pad *p) {
     memset(p, 0, sizeof *p);
     if (!g_pad && !g_pad_script) return;
     stick(SDL_CONTROLLER_AXIS_LEFTX, SDL_CONTROLLER_AXIS_LEFTY, &p->lx, &p->ly);
-    stick(SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY, &p->rx, &p->ry);
-#ifdef FAMILIA_QUEST
-    if (fam_touch_mode() == TOUCH_CAR || quest_first_person()) p->rx = p->ry = 0;
-#endif
+    right_stick(&p->rx, &p->ry);
     p->lt = SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) * 10000 / 32767;
     p->rt = SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) * 10000 / 32767;
     if (g_pad_script & (1u << FAM_PB_LT)) p->lt = 10000;             /* scripted triggers are pulled fully */
@@ -314,10 +324,7 @@ static void pad_update(void) {
     float dt = last ? (float)(now - last) / 1000.f : 0.f;
     last = now;
     if (dt > 0.1f) dt = 0.1f;
-#ifdef FAMILIA_QUEST
-    if (fam_touch_mode() == TOUCH_CAR || quest_first_person()) return;
-#endif
-    int32_t rx, ry; stick(SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY, &rx, &ry);
+    int32_t rx, ry; right_stick(&rx, &ry);
     float fx = rx / 10000.f, fy = ry / 10000.f, m = sqrtf(fx * fx + fy * fy);
     if (m > 0.f) {
         float speed = m * m * 1500.f * (float)look / 100.f * dt / m;    /* quadratic response */

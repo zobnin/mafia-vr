@@ -149,7 +149,7 @@ bindings intact and uses its own Touch layout.
 | Touch input | On foot | In a car |
 |---|---|---|
 | Left stick | Move relative to Tommy's heading, tilt for speed | Steer progressively |
-| Right stick left / right | Snap or smooth turn in first person (default 45°), smooth turn in third person | No camera movement |
+| Right stick left / right | Snap or smooth turn in both views (default 45°) | No camera movement |
 | Right stick up / down | Next / previous weapon, zoom in / out while scoped | Unassigned |
 | Headset | Look around, aim guns in third person | Look around |
 | Right Touch pose | Aim in first person or through the scope, swing or punch in first person | Unused |
@@ -309,8 +309,8 @@ person. Hold the click for at least 0.35 seconds to see objectives. The
 walking view starts in first person and is independent of the driving view.
 In both views, flick the right stick up or down once to cycle weapons
 when the scope is closed.
-Return the stick to centre before the next selection. In first person,
-flicking the stick while a script controls Tommy won't trigger a snap
+Return the stick to centre before the next selection.
+Flicking the stick while a script controls Tommy won't trigger a snap
 turn when you regain control. The left stick controls direction and speed.
 In first person, switching or holstering a weapon takes effect in the
 same tick that the game accepts the change.
@@ -450,7 +450,7 @@ the regular controls, audio and graphics preferences unchanged.
 
 **Controls**
 
-* **1st Person Turn** applies only on foot in first-person VR. Choose a
+* **Stick Turning** applies to both first and third person on foot. Choose a
   snap angle of 15°, 30°, 45° (default), 60° or 90°. Return the right stick
   to centre between turns. Choose **Smooth** for continuous turning.
   Push the stick further left or right to turn faster, up to 120° per second.

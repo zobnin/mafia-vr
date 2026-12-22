@@ -503,9 +503,9 @@ static void sample_input(int *b, float *axis) {
     static XrTime last;
     float dt = last ? (frame.predictedDisplayTime-last)*1.e-9f : frame.predictedDisplayPeriod*1.e-9f;
     last = frame.predictedDisplayTime;
-    int walking = character && touch.mode == TOUCH_FOOT && !display.flat && (!thirdPerson || scoped);
+    int walking = character && touch.mode == TOUCH_FOOT && !display.flat;
     int controlled = walking && player_in_control(character);
-    swing_control(controlled, &axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT], dt);
+    swing_control(controlled && (!thirdPerson || scoped), &axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT], dt);
     dt = fmaxf(.001f, fminf(dt, .05f));
     if (walking && !display.snap_degrees) {
         pendingTurn = touch_smooth_turn(axis[SDL_CONTROLLER_AXIS_RIGHTX], rightY, dt);
@@ -908,8 +908,8 @@ static int begin(int movie) {
     if (mode == TOUCH_CAR || mode == TOUCH_GUNNER) bodyYaw = 0;
     damageScreen[2] = 0;
     if (damage.peak && !quest_first_person()) damage.peak = 0;
+    if (pendingTurn && (mode != TOUCH_FOOT || !quest_character_view())) pendingTurn = 0;
     if (mode != TOUCH_FOOT || !quest_first_person()) {
-        pendingTurn = 0;
         crouch = (CrouchView){0};
         climb = (ClimbMotion){0};
     }
@@ -2270,7 +2270,27 @@ void __wrap_recomp_game_005937B0(void) {
         fprintf(stderr,"[hit] remaining %.2f, HUD %u, splats %u, action %u\n",
                 MEMF(player+0x644),MEM32(0x6bf980+0x4210),MEM32(0x6bf980+0x4454),MEM32(player+0x40c));
     }
-    if (thirdPerson && !scope_view()) {
+    // Both walking views turn Tommy with the stick. In third person
+    // keep the last physical yaw so head motion remains free for aiming.
+    int exterior = thirdPerson && !scope_view();
+    float yaw = bodyYaw;
+    if (gunner) yaw = 0;
+    else if (!exterior) yaw = head_yaw(tracking_origin(), tracked, bodyYaw);
+    float direction[3];
+    memcpy(direction, hle_ptr(player + 0x30), sizeof direction);
+    if (!gunner && (yaw != bodyYaw || pendingTurn)) {
+        turn_player(direction, yaw - bodyYaw + pendingTurn*.017453293f);
+        memcpy(hle_ptr(player + 0x30), direction, sizeof direction);
+        // The walking camera blends the previous orbit into the new one
+        // at 0x5f28a5. Skip that blend for one snap (cleared at 0x5f15fa).
+        if (exterior && display.snap_degrees) MEM8(game + 0xb0) = 1;
+        if (test && pendingTurn) fprintf(stderr,"[%s] %.2f degrees heading %.3f %.3f\n",
+                                         display.snap_degrees ? "snap" : "smooth",
+                                         pendingTurn, direction[0], direction[2]);
+        pendingTurn = 0;
+    }
+    bodyYaw = yaw;
+    if (exterior) {
         if (head_aim(player)) {
             // Use the same exterior camera and recentered head pose as
             // the stereo draw. Leave Tommy's heading and muzzle untouched.
@@ -2284,20 +2304,6 @@ void __wrap_recomp_game_005937B0(void) {
         analog_velocity(player);
         return;
     }
-    // 0x58ff7d applies mouse yaw to the on-foot heading. The gunner's
-    // heading is local to the vehicle. Only the view follows the headset.
-    float yaw = gunner ? 0 : head_yaw(tracking_origin(), tracked, bodyYaw);
-    float direction[3];
-    memcpy(direction, hle_ptr(player + 0x30), sizeof direction);
-    if (!gunner && (yaw != bodyYaw || pendingTurn)) {
-        turn_player(direction, yaw - bodyYaw + pendingTurn*.017453293f);
-        memcpy(hle_ptr(player + 0x30), direction, sizeof direction);
-        if (test && pendingTurn) fprintf(stderr,"[%s] %.2f degrees heading %.3f %.3f\n",
-                                         display.snap_degrees ? "snap" : "smooth",
-                                         pendingTurn, direction[0], direction[2]);
-        pendingTurn = 0;
-    }
-    bodyYaw = yaw;
     frame_matrix(cam, original);
     memcpy(base, original, sizeof base);
     if (!player_pov(cam, base, actor, 0)) {

@@ -12,7 +12,8 @@ tested.
 - **On foot**, click the right stick to switch between first and third person.
   In first person, aim with the right Touch controller. In third person,
   aim by turning your head without changing Tommy’s direction of travel.
-  The rifle scope uses the right controller in both views.
+  The rifle scope uses the right controller in both views. Set the snap angle
+  or choose smooth turning for both views under **Options → VR → Stick Turning**.
 - **In a car**, click the right stick to cycle between the cockpit and exterior
   cameras. Changing the driving camera leaves your on-foot view unchanged.
 - **Melee combat** in first person follows your hand. Equip a baseball bat

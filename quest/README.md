@@ -242,6 +242,11 @@ stay upright when you lean or turn your head. Lamp housings behave the same
 way. These flat objects turn horizontally as your character walks around
 them so they remain visible from either side. Lamp glows still face the viewer.
 
+Trees that used to turn towards the camera now use two fixed, double-sided
+planes at right angles through the trunk. The game builds these meshes in
+memory when loading the models. Existing crossed trees keep their original
+geometry.
+
 Foam and boat wakes lie on the water surface. Wave crests stay upright
 so they rise above the water. In the hotel bathroom cutscene, the foam
 follows the scripted camera and stays in place as you move your head.
@@ -501,6 +506,8 @@ vertex ranges under `[gpu]`.
 cc -std=c11 -Ibuild/quest/deps/loader/prefab/modules/headers/include \
     quest/checks/view_math.c -lm -o build/quest/check-view
 build/quest/check-view
+cc -std=c11 quest/checks/trees.c -o build/quest/check-trees
+build/quest/check-trees
 cc -std=c11 $(pkg-config --cflags sdl2) quest/checks/controls.c -lm -o build/quest/check-controls
 build/quest/check-controls
 cc -std=c11 quest/checks/wheel.c -lm -o build/quest/check-wheel

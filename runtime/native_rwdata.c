@@ -26,6 +26,9 @@
 #include <string.h>
 #include "win32hle.h"
 #include "recomp_types.h"
+#ifdef FAMILIA_QUEST
+#include "trees.h"
+#endif
 
 int fam_native_rwdata_on = 1;
 static int g_live_checks;                         /* remaining calls to check live */
@@ -387,9 +390,24 @@ void fam_native_dta_read(void) {
     if (!fam_native_rwdata_on) { recomp_rw_data_110025C0_orig(); return; }
     static int armed;
     if (!armed) { armed = 1; const char *e = getenv("FAMILIA_RWDATA_CHECK"); if (e && !g_live_checks) g_live_checks = atoi(e); }
-    if (g_live_checks > 0) { live_check(handle, buffer, len); return; }
-    g_eax = dta_read(handle, buffer, len);
-    g_esp += 4 + 12;
+    if (g_live_checks > 0) live_check(handle, buffer, len);
+    else {
+        g_eax = dta_read(handle, buffer, len);
+        g_esp += 4 + 12;
+    }
+#ifdef FAMILIA_QUEST
+    // LS3D reads the 4DS signature first (0x10060d13). Only change a
+    // complete model in this handle's private 32 KiB cache (0x110020e3).
+    // The signature and cursor stay valid for the rest of the loader.
+    if (len == 4 && g_eax == 4 && !memcmp(hle_ptr(buffer), "4DS", 4)) {
+        uint32_t e = ent(handle), size = MEM32(e + F_SIZE);
+        if (MEM8(e + F_INMEM) && MEM32(e + F_FP) == 4 && MEM32(e + F_BFP) == 4 &&
+            MEM32(e + F_BSIZE) == size && MEM32(e + F_BCOUNT) == 1) {
+            size = cross_tree_model(hle_ptr(MEM32(e + F_CONTENT)), size, BLOCK);
+            MEM32(e + F_SIZE) = MEM32(e + F_BSIZE) = size;
+        }
+    }
+#endif
 }
 
 /* Called from fam_native_init with FAMILIA_NATIVE_CHECK=1: arms the live

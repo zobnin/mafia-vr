@@ -1418,6 +1418,28 @@ static int player_in_control(uint32_t player) {
     return !MEM8(player + 0xada) && MEM8(player + 0x5d) && !MEM32(player + 0x9c);
 }
 
+// Scripted seating (0x57e156) installs the seated pose without clearing
+// the steering state as normal entry does at 0x57178b. If it survived a
+// scene change, 0x57b06d skips binding the steering clip and 0x57b351
+// keeps seeking the old track. Let action 9 bind the right clip itself.
+static void recover_steering(uint32_t actor) {
+    if (MEM32(actor + 0x40c) != 9 || MEM32(actor + 0x5e4) != 1 ||
+        (int32_t)MEM32(actor + 0x5e8) >= 0 || MEM32(actor + 0xac)) return;
+    unsigned pose = MEM32(actor + 0x70) & 0x1ff;
+    if ((pose != 0xf6 && pose != 0xf7) || (MEM32(actor + 0x74) & 0x1ff) != pose) return;
+    uint32_t game = player_game(), car = MEM32(actor + 0x98);
+    if (!game || actor != MEM32(game + 0xe4) || !car || car != MEM32(game + 0x58) ||
+        !player_in_control(actor) || fam_touch_mode() != TOUCH_CAR) return;
+    MEM32(actor + 0x5e4) = 0;
+    if (test) fprintf(stderr, "[grip] rebinding steering from seated pose %#x\n", pose);
+}
+
+extern void __real_recomp_game_0057A710(void);
+void __wrap_recomp_game_0057A710(void) {
+    recover_steering(g_ecx);
+    __real_recomp_game_0057A710();
+}
+
 int quest_character_view(void) {
     return active_character() != 0;
 }

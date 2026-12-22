@@ -759,6 +759,68 @@ static void truck_seat(int occupied) {
     assert(mode == (occupied ? TOUCH_GUNNER : TOUCH_FOOT));
 }
 
+static uint32_t steeringState;
+void __real_recomp_game_0057A710(void) {
+    steeringState = MEM32(g_ecx + 0x5e4);
+    g_esp += 8;
+}
+
+static void driver_tick(uint32_t actor, unsigned expected) {
+    g_ecx = actor;
+    g_esp = 0x4000;
+    steeringState = UINT32_MAX;
+    __wrap_recomp_game_0057A710();
+    assert(g_esp == 0x4008 && steeringState == expected);
+}
+
+static void steering_after_transfer(void) {
+    // 18-05, TRUCKBX. The player has the seated clip on track 1 but
+    // the game still seeks track 0 as if it had already bound steering.
+    const uint32_t car = 0x20000;
+    mode = TOUCH_CAR;
+    MEM32(GAME + 0x58) = MEM32(PLAYER + 0x98) = car;
+    MEM32(PLAYER + 0x40c) = 9;
+    MEM32(PLAYER + 0x5e8) = -14;
+    MEM32(PLAYER + 0xd8) = 1;
+    for (unsigned pose = 0xf6; pose <= 0xfa; ++pose) {
+        MEM32(PLAYER + 0x70) = MEM32(PLAYER + 0x74) = pose;
+        MEM32(PLAYER + 0x5e4) = 1;
+        driver_tick(PLAYER, pose < 0xf8 ? 0 : 1);
+        assert(MEM32(PLAYER + 0x70) == pose && MEM32(PLAYER + 0x74) == pose);
+        assert(MEM32(PLAYER + 0xd8) == 1 && !MEM32(PLAYER + 0x5ec));
+    }
+    MEM32(PLAYER + 0x70) = 0xf6;
+    MEM32(PLAYER + 0x74) = 0x11f;
+    driver_tick(PLAYER, 1); // Exiting.
+    MEM32(PLAYER + 0x74) = 0xf6;
+    MEM32(PLAYER + 0x5e8) = 0;
+    driver_tick(PLAYER, 1); // Entry timer has not expired.
+    MEM32(PLAYER + 0x5e8) = -1;
+    MEM32(PLAYER + 0xac) = 1;
+    driver_tick(PLAYER, 1); // Passenger.
+    MEM32(PLAYER + 0xac) = 0;
+    MEM32(GAME + 0xe4) = 0xc000;
+    driver_tick(PLAYER, 1); // Another driver.
+    MEM32(GAME + 0xe4) = PLAYER;
+    MEM32(GAME + 0x58) = 0;
+    driver_tick(PLAYER, 1); // Camera is still switching cars.
+    MEM32(GAME + 0x58) = car;
+    MEM32(PLAYER + 0x5e4) = 2;
+    driver_tick(PLAYER, 2); // Shooting.
+    MEM32(PLAYER + 0x5e4) = 1;
+    mode = TOUCH_CUTSCENE;
+    driver_tick(PLAYER, 1);
+    mode = TOUCH_CAR;
+    MEM8(PLAYER + 0xada) = 1;
+    driver_tick(PLAYER, 1);
+    MEM8(PLAYER + 0xada) = 0;
+    driver_tick(PLAYER, 0);
+    mode = TOUCH_FOOT;
+    MEM32(GAME + 0x58) = MEM32(PLAYER + 0x98) = 0;
+    MEM32(PLAYER + 0x40c) = MEM32(PLAYER + 0xd8) = MEM32(PLAYER + 0x5e8) = 0;
+    MEM32(PLAYER + 0x70) = MEM32(PLAYER + 0x74) = 0;
+}
+
 static void hit_reactions(void) {
     tracked = identity;
     MEM32(PLAYER + 0x40c) = 2;
@@ -1775,6 +1837,7 @@ int main(void) {
     state = XR_SESSION_STATE_FOCUSED;
     anchor = identity;
     controls_restore(&display,1,-1);
+    steering_after_transfer();
     crosshair_aim();
     third_person_aim();
     lens_flares();

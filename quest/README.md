@@ -290,8 +290,10 @@ Other views and unrecognised meshes keep the stock model.
 
 In the cockpit Tommy's hands follow the size, tilt and position of the
 rim, including on flat wheels with a mirrored back. The renderer adjusts
-his elbows and wrists for the driving pose only. Shooting, entering and
-leaving a car, exterior views and cutscenes keep their original animations.
+his elbows and wrists for the driving pose only. If a mission script puts
+Tommy back behind the wheel in a static seated pose, the game resumes its
+steering animation when you regain control. Shooting, entering and leaving
+a car, exterior views and cutscenes keep their original animations.
 
 Click the right stick once for the second chase view. Further clicks
 cycle through the remaining stock views and back to the cabin. Grips let

@@ -75,6 +75,7 @@ target_link_options(main PRIVATE -Wl,--wrap=recomp_ls3df_10062030 -Wl,--wrap=rec
     -Wl,--wrap=recomp_game_005EAD50
     -Wl,--wrap=recomp_game_00603880
     -Wl,--wrap=recomp_game_005ED190 -Wl,--wrap=recomp_game_005ED400
+    -Wl,--wrap=recomp_game_0057A710
     -Wl,--wrap=recomp_game_004F0620 -Wl,--wrap=recomp_game_005937B0
     -Wl,--wrap=recomp_game_005762A0 -Wl,--wrap=recomp_game_00586190
     -Wl,--wrap=recomp_game_0040F1B0

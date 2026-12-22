@@ -363,9 +363,13 @@ The number below the circular sight shows the current magnification
 view. Your zoom setting lasts until you quit the game. If the right
 controller loses tracking, magnification and firing pause until it returns.
 
-In Carlo's apartment (`mise13-zradce`), you see Tommy in third person
-when he kicks in the door and climbs out the window. Your selected walking
-view returns after each animation.
+You see Tommy in third person when he kicks in a door or reaches for
+an item, including the keys in the bank and medicine in first aid kits.
+His weapon stays out of sight during the reach. The keys move from the
+hook to his hand when he takes them. He uses first aid kits empty-handed.
+The camera also switches to third person when he climbs out of Carlo's
+apartment window (`mise13-zradce`). Your selected walking view returns
+after each animation.
 
 In **09-05 A Trip to the Country – Return Journey**, Tommy fires from
 the truck bed while Paulie drives. Press the right trigger to shoot and

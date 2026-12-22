@@ -1244,19 +1244,46 @@ static void render_cutscene(const float camera[16]) {
     newspapers = NULL;
 }
 
-// In Carlo's apartment person_playanim (0x585e80) leaves the walking
-// pose at +0x70 alone. Action 4 uses a motion track indexed at +0xe8
-// (0x573b39). The door script unlocks early and the window script
-// explicitly stops the track, so follow the action rather than a timer.
-static int apartment_animation(uint32_t player) {
-    if (MEM32(player + 0x40c) != 4) return 0;
-    uint32_t name = MEM32(MEM32(0x63788c) + 0x68);
-    if (!name || strcasecmp(hle_ptr(name), "mise13-zradce")) return 0;
+// The bank keys and first aid kits use a skeletal clip without a motion
+// track. Tommy can still report idle (action 1) while reaching for them.
+// Follow the selected blend slot (0x40e890), ignoring the outgoing clip.
+static int pickup_animation(uint32_t player) {
+    uint32_t slot = MEM32(player + 0xd8);
+    if (slot > 1 || !MEM8(player + 0xc8 + 3 * slot)) return 0;
+    // 0x574293 passes a pose ID. person_playanim passes -1 at 0x585eec.
+    uint32_t pose = MEM32(player + 0xe0 + 4 * slot);
+    if (pose != UINT32_MAX) {
+        pose &= 0x1ff;
+        return pose >= 0xa4 && pose <= 0xa6; // Ground, waist and overhead (0x62ea58).
+    }
+    // LS3D GetAnimationSet (0x10033860) and the game's name cache (0x4104f0).
+    uint32_t model = MEM32(player + 0x68);
+    uint32_t slots = model ? MEM32(model + 0x150) : 0;
+    uint32_t clip = slots ? MEM32(slots + 0x1c * slot + 8) : 0;
+    uint32_t first = MEM32(0x647d88), end = MEM32(0x647d8c);
+    if (!clip || !first || end <= first) return 0;
+    for (uint32_t i = 0; i < (end - first) / 8; ++i) {
+        if (MEM32(first + 8 * i) != clip) continue;
+        uint32_t name = MEM32(first + 8 * i + 4);
+        return name && !strncasecmp(hle_ptr(name + 8), "sbirani", 7);
+    }
+    return 0;
+}
+
+enum ScriptedView { SCRIPT_NONE, SCRIPT_MOTION, SCRIPT_PICKUP };
+static enum ScriptedView scripted_third_person(uint32_t player) {
+    if (pickup_animation(player)) return SCRIPT_PICKUP;
+    // Doors can open before the kick ends. Follow action 4 and its motion
+    // track at +0xe8 (0x573b39) until the animation stops.
+    if (MEM32(player + 0x40c) != 4) return SCRIPT_NONE;
     uint32_t first = MEM32(0x63d2dc), end = MEM32(0x63d2e0);
     uint32_t index = MEM32(player + 0xe8);
-    if (!first || end <= first || index >= (end - first) / 0x64) return 0;
+    if (!first || end <= first || index >= (end - first) / 0x64) return SCRIPT_NONE;
     const char *track = hle_ptr(first + index * 0x64);
-    return !strcasecmp(track, "VykopnutiDveri.tck") || !strcasecmp(track, "ZradceZOkna.tck");
+    if (!strcasecmp(track, "VykopnutiDveri.tck")) return SCRIPT_MOTION;
+    if (strcasecmp(track, "ZradceZOkna.tck")) return SCRIPT_NONE;
+    uint32_t name = MEM32(MEM32(0x63788c) + 0x68);
+    return name && !strcasecmp(hle_ptr(name), "mise13-zradce") ? SCRIPT_MOTION : SCRIPT_NONE;
 }
 
 // Resolve the current model each frame. Mission changes and entering a
@@ -1313,7 +1340,7 @@ static uint32_t player_pov(uint32_t camera, float base[16], float actor[16], int
     uint32_t animation = MEM32(player + 0x70);
     enum PlayerView view = player_view(cameraMode, car != 0, attached != 0,
                                        cockpit, thirdPerson, animation);
-    if (view == WALKING && apartment_animation(player)) view = NATIVE_VIEW;
+    if (view == WALKING && scripted_third_person(player)) view = NATIVE_VIEW;
     if (rendering) {
         int outside = door.exterior;
         door_view(&door, view, SDL_GetTicks(), base);
@@ -1434,7 +1461,7 @@ static XrPosef view_origin(void) {
 
 static uint32_t active_character(void) {
     uint32_t player = camera_character();
-    return player && !apartment_animation(player) ? player : 0;
+    return player && !scripted_third_person(player) ? player : 0;
 }
 
 static int player_in_control(uint32_t player) {
@@ -2085,6 +2112,49 @@ static HeldModel place_item(uint32_t player, const float pointer[16]) {
     return place_model(root,end,pointer);
 }
 
+// The bank scripts remove the keys with frm_seton and add item 16 to
+// inventory. They never link the keys to Tommy. Follow the actual switch
+// from visible to hidden during this reach, so previously collected props
+// stay gone. First aid cabinets have no detachable item.
+static HeldModel place_pickup(uint32_t player) {
+    static const char *const names[] = {
+        "9klic2", "9klic", "9klic3", "xpenis5", "2crowbar",
+        "2grenade", "2grenade2", "2grenade3", "2grenade4", "2grenade5",
+        "2grenade6", "2grenade7", "2grenade8", "2grenade9"
+    };
+    static uint32_t owner, visible[SDL_arraysize(names)];
+    if (owner != player) {
+        memset(visible, 0, sizeof visible);
+        owner = player;
+    }
+    if (!player) return (HeldModel){0};
+
+    uint32_t grip = MEM32(player+0x56c);
+    if (!grip) return (HeldModel){0};
+    for (unsigned i=0; i<SDL_arraysize(names); ++i) {
+        uint32_t prop = fam_find_frame(names[i]);
+        if (!prop || prop == MEM32(player+0x564) || prop == MEM32(player+0x568) ||
+            MEM32(prop+0x120) == grip) continue;
+        if (MEM32(prop+0xac)&1) {
+            visible[i] = prop;
+            continue;
+        }
+        if (visible[i] != prop) continue;
+        float pose[16], palm[16];
+        frame_matrix(prop,pose);
+        frame_matrix(grip,palm);
+        const float *centre = hle_ptr(prop+0xc8);
+        for (int j=0; j<3; ++j)
+            pose[12+j] = palm[12+j] -
+                (centre[0]*pose[j] + centre[1]*pose[4+j] + centre[2]*pose[8+j]);
+        // Keep the ring in the hand and let the keys hang below it.
+        if (!strncmp(names[i], "9klic", 5)) pose[13] -= .05f;
+        MEM32(prop+0xac) |= 1;
+        return place_model(prop,0,pose);
+    }
+    return (HeldModel){0};
+}
+
 // 0x58938b stores a separate box model, attached to the gun1 frame
 // at 0x589404. Never resubmit it after control passes to the destination.
 static uint32_t carried_box(uint32_t player) {
@@ -2196,6 +2266,33 @@ void __wrap_recomp_game_0044A0D0(void) {
 // links or expose the override during simulation and scripted cameras.
 static uint32_t heldVisual;
 uint32_t quest_held_model(void) { return heldVisual; }
+
+static uint32_t hide_weapon(uint32_t root) {
+    if (!root || !(MEM32(root+0xac)&1)) return 0;
+    MEM32(root+0xac) &= ~1u;
+    return root;
+}
+
+static void render_gameplay(uint32_t reaching) {
+    HeldModel prop = place_pickup(reaching);
+    // equipped() is false while controls are locked, even with a gun
+    // still attached. The weapon can have models in both hands (0x57ef58).
+    uint32_t right = 0, left = 0;
+    uint32_t kind = reaching ? MEM32(reaching+0x1e8) : 0;
+    if (kind && kind <= ITEM_BAT) {
+        right = hide_weapon(MEM32(reaching+0x564));
+        left = hide_weapon(MEM32(reaching+0x568));
+    }
+    if (prop.root) heldVisual = prop.root;
+    __real_recomp_ls3df_10062030();
+    if (prop.root) {
+        heldVisual = 0;
+        MEM32(prop.root+0xac) &= ~1u;
+        restore_item(prop);
+    }
+    if (right) MEM32(right+0xac) |= 1;
+    if (left) MEM32(left+0xac) |= 1;
+}
 
 // The chase camera fades the entire actor, including attached items.
 // In first person only the item is visible. Override its instance alpha
@@ -2567,7 +2664,12 @@ void __wrap_recomp_ls3df_10062030(void) {
     if (test) memcpy(testCamera,adjusted,sizeof testCamera);
     uint32_t hidden = 0;
     HeldModel item = {0};
-    uint32_t player = active_character();
+    uint32_t player = camera_character(), reaching = 0;
+    if (player) {
+        enum ScriptedView script = scripted_third_person(player);
+        if (script == SCRIPT_PICKUP && !model && fam_touch_mode() == TOUCH_FOOT) reaching = player;
+        if (script) player = 0;
+    }
     uint32_t box = player && !scoped && fam_touch_mode()==TOUCH_FOOT ? carried_box(player) : 0;
     if (box && player_in_control(player)) {
         if (!model) frame_matrix(MEM32(player+0x68),actor);
@@ -2683,7 +2785,7 @@ void __wrap_recomp_ls3df_10062030(void) {
     }
     spriteCamera = cutscene ? original : scoped ? adjusted : base;
     if (cutscene) render_cutscene(original);
-    else __real_recomp_ls3df_10062030();
+    else render_gameplay(reaching);
     restore_grip(&grip);
     spriteCamera = NULL;
     for (unsigned i=0;i<fade.count;i++) visual_alpha(fade.node[i],fade.alpha[i]);

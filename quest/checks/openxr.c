@@ -144,10 +144,12 @@ static void lens_flares(void) {
 
 enum { BOX = 0x15000, PAGE = 0x16000, PAGE_MODEL = 0x16200,
        PAGE_TWO = 0x16400, PAGE_THREE = 0x16800,
-       ROOM_CHAIR = 0x17000, PROP_CHAIR = 0x17400 };
+       ROOM_CHAIR = 0x17000, PROP_CHAIR = 0x17400,
+       PICKUP_PROP = 0x25000, WEAPON = 0x25400, GRIP = 0x25800, SECONDARY = 0x25c00 };
 static const char *boxName, *pageName;
-static const char *propName;
+static const char *propName, *pickupName;
 uint32_t fam_find_frame(const char *name) {
+    if (pickupName && !strcmp(name,pickupName)) return PICKUP_PROP;
     if (!strcmp(name,"@zidle02")) return ROOM_CHAIR;
     if (propName && !strcmp(name,propName)) return PROP_CHAIR;
     if (boxName && !strcmp(name,boxName)) return BOX;
@@ -158,9 +160,16 @@ uint32_t fam_find_frame(const char *name) {
 }
 
 static uint32_t roomFlags, propFlags;
+static uint32_t drawnWeapon, drawnSecondary, drawnItem, drawnProp;
+static float drawnPosition[3];
 void __real_recomp_ls3df_10062030(void) {
     roomFlags = MEM32(ROOM_CHAIR+0xac);
     propFlags = MEM32(PROP_CHAIR+0xac);
+    drawnWeapon = MEM32(WEAPON+0xac);
+    drawnSecondary = MEM32(SECONDARY+0xac);
+    drawnItem = quest_held_model();
+    drawnProp = MEM32(PICKUP_PROP+0xac);
+    memcpy(drawnPosition,hle_ptr(PICKUP_PROP+0x40),sizeof drawnPosition);
 }
 
 static void armory_chair(void) {
@@ -1252,56 +1261,172 @@ static void camera_switch(void) {
     assert(fabsf(heading()) < .001f);
 }
 
-static void apartment_camera(void) {
-    const uint32_t missionName = 0xe000, tracks = 0xf000;
-    MEM32(MISSION + 0x68) = missionName;
-    strcpy(hle_ptr(missionName), "mise13-zradce");
-    MEM32(0x63d2dc) = tracks;
-    MEM32(0x63d2e0) = tracks + 3 * 0x64;
-    strcpy(hle_ptr(tracks), "Zametani.tck");
-    strcpy(hle_ptr(tracks + 0x64), "VykopnutiDveri.tck");
-    strcpy(hle_ptr(tracks + 2 * 0x64), "zradcezokna.TCK");
+static void check_scripted_view(int third) {
     float base[16], actor[16];
     const float outside[16] = {[0]=1, [5]=1, [10]=1, [14]=-2, [15]=1};
+    assert(!quest_character_view() && !quest_first_person());
+    step(1);
+    MEM8(PLAYER + 0xada) = 0; // Control can return before the animation ends.
+    step(0);
+    assert(thirdPerson == third && !quest_first_person());
+    assert(fabsf(head_yaw(view_origin(), tracked, 0)) < .001f);
+    memcpy(base, outside, sizeof base);
+    assert(!player_pov(CAM, base, actor, 1));
+    assert(!memcmp(base, outside, sizeof base) && !door.active);
+}
+
+static void check_walking_view(int third) {
+    float base[16] = {[0]=1, [5]=1, [10]=1, [15]=1}, actor[16];
+    assert(quest_character_view() && quest_first_person() == !third);
+    assert(player_pov(CAM, base, actor, 1) == (third ? 0 : MODEL));
+}
+
+static void scripted_camera(void) {
+    static const struct { const char *mission; unsigned clip; } scenes[] = {
+        {"mise19-banka", 1}, {"mise07b-chuligani", 1}, {"mise13-zradce", 1},
+        {"mise17-vezeni", 1}, {"mise20-mesto", 1}, {"mise13-zradce", 2}
+    };
+    const uint32_t missionName = 0xe000, tracks = 0xf000;
+    MEM32(MISSION + 0x68) = missionName;
+    MEM32(0x63d2dc) = tracks;
+    MEM32(0x63d2e0) = tracks + 3 * 0x64;
+    strcpy(hle_ptr(tracks), "BuseniNaDvere02.tck");
+    strcpy(hle_ptr(tracks + 0x64), "VykopnutiDveri.tck");
+    strcpy(hle_ptr(tracks + 2 * 0x64), "zradcezokna.TCK");
     tracked = yaw_origin(identity, -.4f);
     step(0);
     for (int third = 0; third < 2; ++third) {
         thirdPerson = third;
-        for (int clip = 1; clip <= 2; ++clip) {
+        for (unsigned i = 0; i < sizeof scenes / sizeof scenes[0]; ++i) {
+            strcpy(hle_ptr(missionName), scenes[i].mission);
             MEM32(PLAYER + 0x70) = 0x201;
             MEM32(PLAYER + 0x40c) = 4;
-            MEM32(PLAYER + 0xe8) = clip;
+            MEM32(PLAYER + 0xe8) = scenes[i].clip;
             MEM8(PLAYER + 0xada) = 1;
-            assert(!quest_character_view() && !quest_first_person());
-            step(1);
-            if (clip == 1) MEM8(PLAYER + 0xada) = 0; // Door opens before the kick ends.
-            step(0);
-            assert(thirdPerson == third && !quest_first_person());
-            assert(fabsf(head_yaw(view_origin(), tracked, 0)) < .001f);
-            memcpy(base, outside, sizeof base);
-            assert(!player_pov(CAM, base, actor, 1));
-            assert(!memcmp(base, outside, sizeof base) && !door.active);
+            check_scripted_view(third);
             // person_stopanim can leave the last track index in place.
             MEM32(PLAYER + 0x40c) = 1;
-            MEM8(PLAYER + 0xada) = 0;
-            assert(quest_character_view() && quest_first_person() == !third);
-            assert(player_pov(CAM, base, actor, 1) == (third ? 0 : MODEL));
+            check_walking_view(third);
         }
     }
     thirdPerson = 0;
     MEM32(PLAYER + 0x40c) = 4;
     MEM32(PLAYER + 0xe8) = 0;
-    assert(quest_first_person()); // Unrelated motion in the same mission.
+    assert(quest_first_person()); // Knocking on a door.
     MEM32(PLAYER + 0xe8) = UINT32_MAX;
     assert(quest_first_person());
-    MEM32(PLAYER + 0xe8) = 1;
+    MEM32(PLAYER + 0xe8) = 2;
     strcpy(hle_ptr(missionName), "mise19-banka");
-    assert(quest_first_person());
+    assert(quest_first_person()); // Only Carlo's window gets the exterior view.
     MEM32(MISSION + 0x68) = MEM32(0x63d2dc) = MEM32(0x63d2e0) = 0;
     MEM32(PLAYER + 0x40c) = 1;
     MEM32(PLAYER + 0x70) = 0;
     tracked = identity;
     step(0);
+}
+
+static void pickup_camera(void) {
+    static const char *const pickups[] = {
+        "sbirani zvrchu.i3d", "Sbirani Zurovne.I3D", "sbiranizeme01.i3d",
+        "SbiraniStul01.i3d", "sbiranistul02.i3d"
+    };
+    const uint32_t slots = 0xb000, cache = 0xc000, idle = 0xd000, pickup = 0xe000;
+    MEM32(MODEL + 0x150) = slots;
+    MEM32(0x647d88) = cache;
+    MEM32(0x647d8c) = cache + 16;
+    MEM32(cache) = idle;
+    MEM32(cache + 4) = idle + 0x40;
+    strcpy(hle_ptr(idle + 0x48), "breath01a.i3d");
+    MEM32(cache + 8) = pickup;
+    MEM32(cache + 12) = pickup + 0x40;
+    // In the bank, action and pose stay idle throughout the reach. Both
+    // blend slots are live as the script switches back to breathing.
+    MEM32(PLAYER + 0x70) = MEM32(PLAYER + 0x40c) = 1;
+    MEM32(PLAYER + 0xe8) = UINT32_MAX;
+    MEM8(PLAYER + 0xc8) = MEM8(PLAYER + 0xcb) = 1;
+    MEM32(PLAYER + 0xe0) = MEM32(PLAYER + 0xe4) = UINT32_MAX;
+    for (int third = 0; third < 2; ++third) {
+        thirdPerson = third;
+        for (unsigned i = 0; i < sizeof pickups / sizeof pickups[0]; ++i) {
+            strcpy(hle_ptr(pickup + 0x48), pickups[i]);
+            unsigned slot = i % 2;
+            MEM32(slots + 0x1c * slot + 8) = pickup;
+            MEM32(slots + 0x1c * (1-slot) + 8) = idle;
+            MEM32(PLAYER + 0xd8) = slot;
+            MEM8(PLAYER + 0xada) = i == 0;
+            assert(scripted_third_person(PLAYER) == SCRIPT_PICKUP);
+            check_scripted_view(third);
+            MEM32(PLAYER + 0xd8) = 1-slot;
+            check_walking_view(third);
+        }
+    }
+    thirdPerson = 0;
+    MEM32(PLAYER + 0xd8) = 0;
+    MEM8(PLAYER + 0xc8) = 0;
+    assert(quest_first_person()); // Inactive slot still holds the pickup.
+    MEM8(PLAYER + 0xc8) = 1;
+    MEM32(0x647d8c) = cache + 8;
+    assert(quest_first_person()); // Clip no longer in the animation cache.
+    for (unsigned pose = 0xa3; pose <= 0xa7; ++pose) {
+        MEM32(PLAYER + 0xe0) = 0x200 | pose;
+        assert(quest_first_person() == (pose == 0xa3 || pose == 0xa7));
+    }
+    MEM32(0x647d88) = MEM32(0x647d8c) = MEM32(MODEL + 0x150) = 0;
+    MEM8(PLAYER + 0xc8) = MEM8(PLAYER + 0xcb) = 0;
+    MEM32(PLAYER + 0xe0) = MEM32(PLAYER + 0xe4) = MEM32(PLAYER + 0x70) = 0;
+}
+
+static void pickup_items(void) {
+    MEM32(PLAYER+0x56c) = GRIP;
+    MEM32(PLAYER+0x564) = WEAPON;
+    MEM32(PLAYER+0x568) = SECONDARY;
+    MEM32(GRIP+0xac) = 0x21;
+    MEMF(GRIP+0x44) = 1.75f;
+    MEMF(GRIP+0x48) = 3;
+    float original[16];
+    fam_mat_identity(original);
+    original[12] = 4;
+    memcpy(hle_ptr(PICKUP_PROP+0x10),original,sizeof original);
+    MEMF(PICKUP_PROP+0xc8) = .12f;
+    const char *props[] = {"9klic2","9klic","2grenade4","2crowbar"};
+    for (unsigned i=0; i<SDL_arraysize(props); ++i) {
+        pickupName = props[i];
+        MEM8(PLAYER+0xada) = 1;
+        MEM32(PLAYER+0x1e8) = i == 3 ? ITEM_BAT : i+1;
+        MEM32(WEAPON+0xac) = 0x121;
+        MEM32(SECONDARY+0xac) = 0x20 | (i&1);
+        MEM32(PICKUP_PROP+0xac) = 0x21;
+        render_gameplay(PLAYER);
+        assert(drawnWeapon == 0x120 && !drawnItem && (drawnProp&1));
+        assert(drawnSecondary == 0x20 && MEM32(SECONDARY+0xac) == (0x20 | (i&1)));
+        assert(MEM32(WEAPON+0xac) == 0x121);
+        // The script removes the scene prop halfway through the reach.
+        MEM32(PICKUP_PROP+0xac) &= ~1u;
+        for (int frame=0; frame<2; ++frame) {
+            MEMF(GRIP+0x40) = 4.f + frame*.2f;
+            render_gameplay(PLAYER);
+            assert(drawnWeapon == 0x120 && drawnItem == PICKUP_PROP && (drawnProp&1));
+            assert(fabsf(drawnPosition[0] - (MEMF(GRIP+0x40)-.12f)) < .001f);
+            assert(fabsf(drawnPosition[1] - (i<2 ? 1.70f : 1.75f)) < .001f);
+            assert(drawnPosition[2] == 3);
+            assert(MEM32(WEAPON+0xac) == 0x121 && !(MEM32(PICKUP_PROP+0xac)&1));
+            assert(!memcmp(hle_ptr(PICKUP_PROP+0x10),original,sizeof original));
+            assert(!quest_held_model());
+        }
+        render_gameplay(0);
+        assert(drawnWeapon == 0x121 && !drawnItem && !(drawnProp&1));
+        // A subsequent first aid animation must not bring the item back.
+        MEM8(PLAYER+0xada) = 0;
+        render_gameplay(PLAYER);
+        assert(drawnWeapon == 0x120 && !drawnItem && !(drawnProp&1));
+        render_gameplay(0);
+    }
+    pickupName = NULL;
+    MEM32(WEAPON+0xac) = 0x120;
+    render_gameplay(PLAYER);
+    assert(drawnWeapon == 0x120 && MEM32(WEAPON+0xac) == 0x120);
+    MEM32(PLAYER+0x564) = MEM32(PLAYER+0x568) = MEM32(PLAYER+0x56c) = MEM32(PLAYER+0x1e8) = 0;
+    render_gameplay(0);
 }
 
 static void scripted_turns(void) {
@@ -1939,7 +2064,9 @@ int main(void) {
     jump_items();
     foot_actions();
     camera_switch();
-    apartment_camera();
+    scripted_camera();
+    pickup_camera();
+    pickup_items();
     wagon_exit();
     for (int third = 0; third < 2; ++third) {
         assert(thirdPerson == third);

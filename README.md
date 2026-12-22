@@ -3,9 +3,8 @@
 A standalone VR port of *Mafia: The City of Lost Heaven* (2002) for Meta Quest 2
 and Quest 3. The game runs entirely on the headset.
 
-**All core gameplay mechanics work**, including driving, shooting, melee combat
-and interacting with the world. So far, only about half of the story has been
-tested.
+**You can play the game from start to finish in VR.** All gameplay mechanics
+work, including driving, shooting, melee combat and interacting with the world.
 
 ## Playing in VR
 

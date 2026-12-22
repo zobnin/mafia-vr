@@ -1,0 +1,43 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Mafia: The City of Lost Heaven",
+  "system": "PC (Windows)",
+  "type": "recomp",
+  "project": "Mafia VR",
+  "status": "released",
+  "targets": [
+    "Meta Quest 2",
+    "Meta Quest 3"
+  ],
+  "toolchain": "PCRecomp",
+  "approach": "Static recompilation of the original PC binaries to ARM64, with a standalone OpenXR VR renderer and Touch controls.",
+  "original": {
+    "revision": "Steam 1.2"
+  },
+  "maintainers": [
+    {
+      "name": "zobnin",
+      "link": "https://github.com/zobnin"
+    }
+  ],
+  "links": [
+    {
+      "label": "Releases",
+      "url": "https://github.com/zobnin/mafia-vr/releases"
+    },
+    {
+      "label": "The Familia (upstream)",
+      "url": "https://github.com/rzrbld/TheFamilia"
+    },
+    {
+      "label": "PCRecomp",
+      "url": "https://github.com/sp00nznet/pcrecomp"
+    }
+  ],
+  "tags": [
+    "VR",
+    "standalone",
+    "Quest"
+  ],
+  "notes": "Experimental public APK. The story campaign is playable from start to finish. Import your own installed Steam Mafia 1.2 folder or ZIP through the headset installer. No PC or streaming connection is required during gameplay. First-person hands on foot are not yet drawn."
+}

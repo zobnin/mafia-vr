@@ -174,10 +174,9 @@ stay silent on Touch.
 Tap X on the left controller to show or hide the map on foot or in a car.
 Using X with the right stick leaves the map as it was.
 
-In first person, press A to jump in the direction of the left stick
-without turning the camera. Centre the stick to jump forward. Standing,
-walking and running jumps all cover about 4 m on level ground, including
-sideways, backwards and diagonally. If Tommy is crouching, stand up first.
+In first person, press A with the left stick centred to jump straight up.
+Tilt the stick to jump about 4 m on level ground in any direction without
+turning the camera. If Tommy is crouching, stand up first.
 You can move again as soon as he lands. Double-tapping left or right keeps
 Tommy strafing. Third person keeps the original jumps and sideways rolls.
 In both views, takeoff and landing cause no controller vibration.
@@ -625,8 +624,10 @@ In first person on level ground compare `a` from a standstill, `runjump`
 with running enabled and `jump X Y` with a specified stick direction.
 Try `jump -1 0` for left, `jump 1 -1` for forward right and `jump 0 1`
 for backwards. Check the stick and velocity in `[launch]` and the heading
-in `[fps]`. Each jump should enter action 11, pose `0x61`, cover about
-4 m without turning and return control on landing. Check for `[jump] muted`
+in `[fps]`. With the stick centred, both horizontal speeds should be zero
+and Tommy should land where he started. Directional jumps should cover
+about 4 m. Each jump should enter action 11, pose `0x61`, keep the same
+heading and return control on landing. Check for `[jump] muted`
 and no `[haptic]` pulse, then fire to check recoil. Repeat `a` facing a
 ledge. The duration in `[climb]` is the original track length. For a
 1600 ms track, check that `[fps]` leaves action 4 after about 900 ms

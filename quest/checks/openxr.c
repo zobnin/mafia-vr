@@ -922,12 +922,12 @@ static void jump_launch(void) {
     for (unsigned idle=1; idle<=4; ++idle) {
         jump(PLAYER, idle | 0x4000, 1);
         assert(jumpSelector == 5 && MEM32(PLAYER + 0x70) == 0x61);
-        assert(MEMF(PLAYER + 0x420) == -2.4f && MEMF(PLAYER + 0x424) == 6.f);
-        assert(MEMF(PLAYER + 0x428) == 3.2f && !climb.model);
+        assert(MEMF(PLAYER + 0x420) == 0 && MEMF(PLAYER + 0x428) == 0);
+        assert(MEMF(PLAYER + 0x424) == 6.f && !climb.model);
     }
     // All eight directions share the same range. Reversing the stick
     // on the launch frame must not use the previous walking direction.
-    for (unsigned pose=5; pose<=0x14; ++pose) {
+    for (unsigned pose=1; pose<=0x14; ++pose) {
         if (pose == 0xa) continue;
         for (int x=-1; x<=1; ++x) for (int y=-1; y<=1; ++y) {
             if (!x && !y) continue;
@@ -943,11 +943,14 @@ static void jump_launch(void) {
             assert(MEMF(PLAYER + 0x30) == -.6f && MEMF(PLAYER + 0x38) == .8f);
         }
     }
+    // Back in the dead zone while the walk filter still has momentum.
     axes[0] = .08f;
-    axes[1] = 0;
+    axes[1] = -.08f;
     touch_analog(&touch, axes, .014f);
+    assert(touch.walk_x || touch.walk_y);
     jump(PLAYER, 0xd, 1);
-    assert(MEMF(PLAYER + 0x420) == -2.4f && MEMF(PLAYER + 0x428) == 3.2f);
+    assert(MEMF(PLAYER + 0x420) == 0 && MEMF(PLAYER + 0x428) == 0);
+    assert(MEMF(PLAYER + 0x424) == 6.f);
     MEMF(PLAYER + 0x420) = 1.f;
     jumpPose = 0;
     MEM32(PLAYER + 0x40c) = 1;

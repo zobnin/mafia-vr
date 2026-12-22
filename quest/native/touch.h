@@ -172,9 +172,9 @@ static inline void touch_analog(TouchState *s, const float *axis, float dt) {
         float length = hypotf(x,y);
         float scale = length > .12f ? touch_range(length, .12f)/length : 0;
         // Use the direction at takeoff, independent of the walking filter.
-        // Neutral launches forward, including just after a strafe.
+        // Inside the dead zone, jump straight up even just after moving.
         s->jump_x = scale ? x/length : 0;
-        s->jump_y = scale ? y/length : -1;
+        s->jump_y = scale ? y/length : 0;
         s->walk_x = touch_smooth(s->walk_x, x*scale, dt, .035f);
         s->walk_y = touch_smooth(s->walk_y, y*scale, dt, .035f);
     }

@@ -79,6 +79,9 @@ static FadeSkip skip;
 static int frameFade;
 static int trackedGun;
 static float reticleGap;
+enum CargoHint { CARGO_NONE, CARGO_DOWN, CARGO_LEFT, CARGO_RIGHT, CARGO_PLACE };
+static enum CargoHint cargoHint;
+static float cargoRect[2][4];
 // Snapshot the source at impact. A later head turn changes its bearing,
 // but walking away or a moving attacker must not drag the cue along.
 static struct {
@@ -880,6 +883,7 @@ static int begin(int movie) {
         swing = (Swing){0};
     }
     trackedGun = 0;
+    cargoHint = CARGO_NONE;
     scopeFrame = 0;
     reticleGap = 0;
     testShot = 0;
@@ -1623,7 +1627,83 @@ static void draw_reticle(XrPosef pointer) {
     glDrawArrays(GL_POINTS, 0, 1);
 }
 
-// A multiview quad for menu focus, the frame counter, transitions, damage and scope.
+// The destination marks the grip near the right edge. Placement at
+// 0x5b3e71 uses only its local forward axis, keeps the box scale and
+// attaches the result to the destination's parent (usually the truck).
+static void cargo_centre(float point[3], uint32_t dest, uint32_t box) {
+    if (!dest) return;
+    const float *dir = hle_ptr(dest+0x70);
+    float length = sqrtf(dot3(dir,dir)), width = hypotf(dir[0],dir[2]);
+    if (!(width > .0001f)) return;
+    float right[3] = {dir[2]/width,0,-dir[0]/width};
+    float forward[3] = {dir[0]/length,dir[1]/length,dir[2]/length}, up[3];
+    cross3(up,forward,right);
+    const float *centre = hle_ptr(box+0xc8), *scale = hle_ptr(box+0x90);
+    float local[3];
+    for (int i=0; i<3; ++i)
+        local[i] = right[i]*centre[0]*scale[0] + up[i]*centre[1]*scale[1] +
+                   forward[i]*centre[2]*scale[2];
+    uint32_t parent = MEM32(dest+0x120);
+    if (parent) {
+        float m[16];
+        frame_matrix(parent,m);
+        for (int i=0; i<3; ++i)
+            point[i] += m[i]*local[0] + m[4+i]*local[1] + m[8+i]*local[2];
+    } else {
+        for (int i=0; i<3; ++i) point[i] += local[i];
+    }
+}
+
+// Game 1.2 registers the next available slot for the carried box at
+// 0x5b3548. The record survives removal from the action list, so check
+// membership before pointing at it. This also handles the dock workers'
+// stack, whose destination is on the ground instead of in a truck.
+static enum CargoHint cargo_hint(uint32_t game, uint32_t box, const float actor[16], const float camera[16]) {
+    uint32_t slot = game + 0x2ea0;
+    if (MEM32(slot+0x2c) != 2011) return CARGO_NONE;
+    uint32_t first = MEM32(game+0x29f0), end = MEM32(game+0x29f4);
+    if (!first) return CARGO_NONE;
+    while (first < end && MEM32(first) != slot) first += 4;
+    if (first >= end) return CARGO_NONE;
+
+    // Match the action probe at 0x59456b and the cylinder test at
+    // 0x55e264. Looking or leaning over the slot alone cannot place a box.
+    float delta[3], point[3];
+    for (int i=0; i<3; ++i) {
+        float dest = MEMF(slot+4*i);
+        delta[i] = dest - (actor[12+i] + .8f*actor[8+i]);
+        point[i] = dest - camera[12+i];
+    }
+    enum CargoHint hint = CARGO_DOWN;
+    // Centre only the arrow. The action cylinder still uses the grip.
+    cargo_centre(point,MEM32(slot+0x18),box);
+    point[1] += .75f;
+    float x = dot3(point,camera), y = dot3(point,camera+4), z = dot3(point,camera+8);
+    if (fabsf(delta[1]-.9f) < 1.5f && delta[0]*delta[0]+delta[2]*delta[2] <= MEMF(slot+0xc)) {
+        hint = CARGO_PLACE;
+        x = 0; y = -.32f; z = 2;
+    } else if (fabsf(x) > .58f*z || z < .1f) {
+        hint = x < 0 ? CARGO_LEFT : CARGO_RIGHT;
+        x = copysignf(1.16f,x); y = -.32f; z = 2;
+    }
+    // Project the same point for both eyes. Keep the arrow above the
+    // carried load when the player approaches the truck.
+    y = fmaxf(y,-.28f*z);
+    for (int i=0; i<2; ++i) {
+        float p[16];
+        eye_projection(p,tracked,&views[i],(const float[16]){0});
+        float w = p[3]*x+p[7]*y+p[11]*z+p[15];
+        if (!(w > .05f)) return CARGO_NONE;
+        cargoRect[i][0] = (p[0]*x+p[4]*y+p[8]*z+p[12])/w;
+        cargoRect[i][1] = (p[1]*x+p[5]*y+p[9]*z+p[13])/w;
+        float size = hint == CARGO_PLACE ? .043f : .035f;
+        cargoRect[i][2] = size*p[0];
+        cargoRect[i][3] = size*p[5];
+    }
+    return hint;
+}
+
+// A multiview quad for menu focus, the frame counter, transitions, damage, scope and cargo.
 // Sizes in clip space are half extents about the centre.
 static void draw_panel(int kind, float rect[2][4], unsigned fps) {
     static GLuint program;
@@ -1645,6 +1725,19 @@ static void draw_panel(int kind, float rect[2][4], unsigned fps) {
             "in vec2 uv;flat in vec2 size;uniform int style;uniform uint digits[7];"
             "uniform float opacity;uniform vec3 impact;out vec4 color;"
             "void main(){"
+            " if(style==5){"
+            "   vec2 d=2.*uv-1.;float r=length(d);"
+            "   vec3 amber=vec3(1.,.66,.10);"
+            "   if(digits[0]==0u){"
+            "     if(digits[2]!=0u)d=vec2(d.y,d.x*(digits[2]==1u?-1.:1.));"
+            "     float edge=max(abs(d.y+.65*abs(d.x)-.23)-.18,abs(d.x)-.72);"
+            "     color=vec4(mix(amber,vec3(.05),smoothstep(-.04,.02,edge)),1.-smoothstep(.08,.14,edge));return;}"
+            "   ivec2 p=ivec2(floor(d*6.+vec2(digits[1]==0u?2.:4.5,3.5)));"
+            "   bool lit=false;"
+            "   if(p.x>=0 && p.x<9 && p.y>=0 && p.y<7 && p.x%5<4)"
+            "     lit=((digits[p.x/5] >> uint(27-4*p.y-p.x%5)) & 1u)!=0u;"
+            "   vec3 ink=lit?vec3(1.,.95,.78):vec3(.04,.03,.02);"
+            "   color=vec4(mix(ink,amber,smoothstep(.84,.9,r)),1.-smoothstep(.95,1.,r));return;}"
             " if(style==4){"
             // Tangents about the common optical axis, independent of
             // eye texture dimensions, IPD and the asymmetric lens centres.
@@ -1702,8 +1795,9 @@ static void draw_panel(int kind, float rect[2][4], unsigned fps) {
     glUseProgram(program);
     if (rect) glUniform4fv(box,2,&rect[0][0]);
     int mounted = kind==1 && quest_dashboard();
-    glUniform1i(projected,mounted || kind>=3);
-    if (mounted || kind>=3) {
+    int project = mounted || kind==3 || kind==4;
+    glUniform1i(projected,project);
+    if (project) {
         float clip[2][16];
         if (mounted) dash_instrument(&dash,DASH_FPS,clip);
         else {
@@ -1718,6 +1812,20 @@ static void draw_panel(int kind, float rect[2][4], unsigned fps) {
     }
     glUniform1i(style,kind);
     if (kind==2) glUniform1f(opacity,door.opacity);
+    if (kind==5) {
+        // A B X Y, grips, triggers and stick clicks in TouchKey order.
+        static const GLuint labels[TK_COUNT][2] = {
+            {0x699f999},{0xe99e99e},{0x9966699},{0x9996222},
+            {0x888888f,0x788b996},{0xe99ea99,0x788b996},
+            {0x888888f,0xf222222},{0xe99ea99,0xf222222},
+            {0x888888f,0xe11611e},{0xe99ea99,0xe11611e}
+        };
+        GLuint glyphs[3] = {0,0,0};
+        if (cargoHint==CARGO_PLACE)
+            memcpy(glyphs,labels[layouts[LAYOUT_FOOT].key[TK_Y]],sizeof labels[0]);
+        else glyphs[2] = cargoHint-CARGO_DOWN;
+        glUniform1uiv(digits,3,glyphs);
+    }
     if (kind==1 || kind==4) {
         // 4 by 7 bitmap glyphs, one hexadecimal digit per row.
         static const GLuint numbers[] = {0x6999996,0x2622227,0x691248f,0xe11611e,0x1399f11,
@@ -1747,8 +1855,9 @@ static void draw_overlays(void) {
     int sight = reticleGap > 0 && reticle_pose(&pointer);
     int hurt = damageScreen[2] > 0 && frameFade < 128 && !door.opacity && quest_first_person();
     int scope = scopeFrame && stereo && mode == TOUCH_FOOT && !frameFade;
+    int cargo = cargoHint && stereo && mode == TOUCH_FOOT && !frameFade && !door.opacity && !scope;
     if (frameFade || door.opacity > 0 || scope) fps = 0;
-    if (!sight && !menu && !fps && !door.opacity && !hurt && !scope) return;
+    if (!sight && !menu && !fps && !door.opacity && !hurt && !scope && !cargo) return;
 
     GLint old, viewport[4], src, dst, equation;
     GLboolean mask[4];
@@ -1773,6 +1882,7 @@ static void draw_overlays(void) {
     if (scope) draw_panel(4,NULL,0);
     if (hurt) draw_panel(3,NULL,0);
     if (sight && !scope) draw_reticle(pointer);
+    if (cargo) draw_panel(5,cargoRect,0);
     if (menu) {
         float rect[2][4];
         menu_outline(rect[0],&focus);
@@ -1928,6 +2038,30 @@ static HeldModel place_item(uint32_t player, const float pointer[16]) {
     uint32_t root = MEM32(player+0x564), end = MEM32(player+0x210);
     if (!root || !end || !equipped(player) || !MEM8(player+0x1e5)) return (HeldModel){0};
     return place_model(root,end,pointer);
+}
+
+// 0x58938b stores a separate box model, attached to the gun1 frame
+// at 0x589404. Never resubmit it after control passes to the destination.
+static uint32_t carried_box(uint32_t player) {
+    uint32_t box = MEM32(player+0x6f8), hand = MEM32(player+0x56c);
+    return box && hand && MEM32(box+0x120)==hand && (MEM32(box+0xac)&1) ? box : 0;
+}
+
+// The pivot is at the hand. Centre the load below eye level, relative
+// to Tommy, preserving the animation and scale of the original grip.
+static HeldModel place_box(uint32_t box, const float actor[16], float eyeHeight) {
+    float pose[16];
+    frame_matrix(box,pose);
+    const float *centre = hle_ptr(box+0xc8);
+    for (int i=0; i<3; ++i)
+        pose[12+i] = .75f*actor[8+i] -
+                     (centre[0]*pose[i] + centre[1]*pose[4+i] + centre[2]*pose[8+i]);
+    // Like walking_view, undo the physical yaw absorbed by the player
+    // tick. Rotate both the grip offset and its axes before translating.
+    for (int i=0; i<16; i+=4) turn_player(pose+i,-bodyYaw);
+    for (int i=0; i<3; ++i) pose[12+i] += actor[12+i];
+    pose[13] += eyeHeight - .56f;
+    return place_model(box,0,pose);
 }
 
 // Preserve animation only in the render pass. The game still owns the
@@ -2388,14 +2522,22 @@ void __wrap_recomp_ls3df_10062030(void) {
     if (test) memcpy(testCamera,adjusted,sizeof testCamera);
     uint32_t hidden = 0;
     HeldModel item = {0};
+    uint32_t player = active_character();
+    uint32_t box = player && !scoped && fam_touch_mode()==TOUCH_FOOT ? carried_box(player) : 0;
+    if (box && player_in_control(player)) {
+        if (!model) frame_matrix(MEM32(player+0x68),actor);
+        cargoHint = cargo_hint(player_game(),box,actor,adjusted);
+    }
     if (model) {
         int firstPerson = quest_first_person();
         if (firstPerson) {
             if (damage.peak) damage_bearing(adjusted);
             hidden = model;
             // Hand props such as the ones in Molotov Party have no end frame.
-            uint32_t player = MEM32(player_game()+0xe4), root = MEM32(player+0x564);
-            if (!scoped && root && MEM32(player+0x1e8) && (MEM32(root+0xac)&1)) {
+            uint32_t root = MEM32(player+0x564);
+            if (box) {
+                item = place_box(box,actor,base[13]-actor[13]);
+            } else if (!scoped && root && MEM32(player+0x1e8) && (MEM32(root+0xac)&1)) {
                 float pointer[16];
                 XrPosef pose;
                 int valid = right_pose(&pose);

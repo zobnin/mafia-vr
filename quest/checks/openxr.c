@@ -186,6 +186,120 @@ static void armory_chair(void) {
     }
 }
 
+static void port_cargo(void) {
+    const uint32_t handNode=0x1b000, crate=0x1c000, mesh=0x1d000;
+    const uint32_t slot=GAME+0x2ea0, list=0x1e000, dest=0x1e100, truck=0x1e400;
+    float actor[16], camera[16], original[16];
+    fam_mat_identity(actor);
+    fam_mat_identity(camera);
+    camera[13]=1.68f;
+    camera[14]=.12f;
+    fam_mat_identity(original);
+    original[12]=.33f; original[13]=1.16f; original[14]=.35f;
+    memcpy(hle_ptr(crate+0x10),original,sizeof original);
+    MEM32(PLAYER+0x56c)=handNode;
+    MEM32(PLAYER+0x6f8)=crate;
+    MEM32(crate+0x120)=handNode;
+    MEM32(crate+0xac)=MEM32(mesh+0xac)=0x121;
+    MEM32(crate+0x124)=mesh;
+    MEMF(crate+0xc8)=-.34f;
+    MEMF(crate+0xcc)=.265f;
+    MEMF(crate+0xd0)=-.047f;
+    assert(carried_box(PLAYER)==crate);
+    HeldModel box=place_box(crate,actor,camera[13]);
+    assert(box.root==crate && !box.barrel && !(MEM32(mesh+0xac)&0x120));
+    assert(fabsf(MEMF(crate+0x40)-.34f)<.001f);
+    assert(fabsf(MEMF(crate+0x44)-.855f)<.001f);
+    assert(fabsf(MEMF(crate+0x48)-.797f)<.001f);
+    float neutral[16];
+    memcpy(neutral,hle_ptr(crate+0x10),sizeof neutral);
+    restore_item(box);
+    assert(!memcmp(hle_ptr(crate+0x10),original,sizeof original));
+
+    // The game rotates both Tommy and the attached mesh with physical
+    // yaw. Only walking and stick turning should move the rendered load.
+    const float turns[][2]={{1.2f,0},{-.6f,0},{.8f,.785398f},{-2.9f,-.3f}};
+    for (int n=0; n<4; ++n) {
+        bodyYaw=turns[n][0];
+        float stick=turns[n][1], walking[16], native[16], expected[16];
+        memcpy(walking,actor,sizeof walking);
+        walking[12]=6; walking[13]=-4; walking[14]=-7;
+        memcpy(native,original,sizeof native);
+        memcpy(expected,neutral,sizeof expected);
+        for (int i=0; i<16; i+=4) {
+            if (i<12) turn_player(walking+i,bodyYaw+stick);
+            turn_player(native+i,bodyYaw+stick);
+            turn_player(expected+i,stick);
+        }
+        for (int i=12; i<15; ++i) {
+            native[i]+=walking[i];
+            expected[i]+=walking[i];
+        }
+        memcpy(hle_ptr(crate+0x10),native,sizeof native);
+        box=place_box(crate,walking,camera[13]);
+        for (int i=0; i<16; ++i)
+            assert(fabsf(MEMF(crate+0x10+4*i)-expected[i])<.0001f);
+        restore_item(box);
+        assert(!memcmp(hle_ptr(crate+0x10),native,sizeof native));
+    }
+    bodyYaw=0;
+    MEM32(crate+0x120)=slot;
+    assert(!carried_box(PLAYER)); // Reparented before the carry pointer clears.
+    MEM32(PLAYER+0x56c)=MEM32(PLAYER+0x6f8)=0;
+    assert(!carried_box(PLAYER));
+
+    tracked=identity;
+    for (int i=0; i<2; ++i) {
+        views[i].pose=identity;
+        views[i].pose.position.x=i ? .032f : -.032f;
+        views[i].fov=(XrFovf){-.8f,.8f,.8f,-.8f};
+    }
+    MEM32(GAME+0x29f0)=list;
+    MEM32(GAME+0x29f4)=list+4;
+    MEM32(slot+0x2c)=2011;
+    MEMF(slot+0xc)=1;
+    MEMF(slot+8)=3.75f;
+    assert(cargo_hint(GAME,crate,actor,camera)==CARGO_NONE);
+    MEM32(list)=slot;
+    // DEST12 points at the grip. Centre the arrow where bedna8 actually
+    // lands in the truck, even though the marker itself has extra roll.
+    MEM32(slot+0x18)=dest;
+    MEM32(dest+0x120)=truck;
+    MEM32(truck+0xac)=0x21;
+    float *bed=hle_ptr(truck+0x10);
+    fam_mat_identity(bed);
+    MEMF(dest+0x70)=.025316f;
+    MEMF(dest+0x74)=-.537721f;
+    MEMF(dest+0x78)=.842743f;
+    for (int i=0; i<3; ++i) MEMF(crate+0x90+4*i)=.95184f;
+    MEMF(slot)=.32042f;
+    assert(cargo_hint(GAME,crate,actor,camera)==CARGO_DOWN);
+    for (int i=0; i<2; ++i) {
+        float depth=3.75f+.10767f-camera[14];
+        float x=cargoRect[i][0]*depth*tanf(.8f)+views[i].pose.position.x;
+        assert(fabsf(x)<.001f);
+    }
+    // A half turn of the truck reverses the offset in world space.
+    bed[0]=bed[10]=-1;
+    MEMF(slot)=-.32042f;
+    assert(cargo_hint(GAME,crate,actor,camera)==CARGO_DOWN);
+    assert(fabsf(cargoRect[0][0]+cargoRect[1][0])<.001f);
+    MEMF(slot)=-4;
+    assert(cargo_hint(GAME,crate,actor,camera)==CARGO_LEFT);
+    MEMF(slot)=4;
+    assert(cargo_hint(GAME,crate,actor,camera)==CARGO_RIGHT);
+    MEMF(slot)=0;
+    MEMF(slot+8)=1.81f;
+    camera[14]=.5f; // Leaning over the crate doesn't move the action probe.
+    assert(cargo_hint(GAME,crate,actor,camera)==CARGO_DOWN);
+    MEMF(slot+8)=1.79f;
+    assert(cargo_hint(GAME,crate,actor,camera)==CARGO_PLACE);
+    MEMF(slot+4)=-.7f;
+    assert(cargo_hint(GAME,crate,actor,camera)!=CARGO_PLACE);
+    MEM32(GAME+0x29f0)=MEM32(GAME+0x29f4)=0;
+    memset(hle_ptr(slot),0,0x38);
+}
+
 static void paper_arrivals(const float camera[16]) {
     // Offsets of the waiting models from the first paper in record15a.
     float papers[2][16];
@@ -1666,6 +1780,7 @@ int main(void) {
     lens_flares();
     newspaper_cuts();
     armory_chair();
+    port_cargo();
     checkpoint_fade();
     blood_effects();
     hit_reactions();

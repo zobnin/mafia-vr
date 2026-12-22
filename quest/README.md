@@ -187,6 +187,16 @@ In first person, Tommy climbs at 1.5 times the original speed. On a
 high ledge you can move again after about 0.9 seconds. The camera follows
 Tommy as he dips, pulls himself up and rocks back.
 
+In **Just for Relaxation — The Harbor**, back the truck up to the loading
+platform and wait for the foreman to leave. Face a Scorsese Import crate
+and press Y on the left controller. If several crates are within reach,
+select **Pick up box** with A. In first person the crate sits below eye
+level. You can look around freely while carrying it. The crate moves with
+Tommy and turns with the right stick. Follow the amber arrow into the
+truck bed, toward the cab for the first crate. When the arrow changes
+to a button, press it to put the crate down. Both VR views show your
+current **Interact** binding (Y by default).
+
 To leave a car, come to a stop and release the accelerator. Press Y on the
 left controller to switch off the engine, then press Y again to get out.
 If the engine is already off, one press is enough. Click both sticks

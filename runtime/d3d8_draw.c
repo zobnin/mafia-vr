@@ -483,7 +483,8 @@ static GLenum gl_stencil_op(uint32_t o) {
     return o < 9 ? m[o] : GL_KEEP;
 }
 #ifdef FAMILIA_QUEST
-static int hud_subview, dash_depth;
+static int hud_subview;
+static enum depth_mode { DEPTH_GAME, DEPTH_CABIN_GLASS, DEPTH_DASHBOARD } depth_mode;
 #endif
 void fam_apply_viewport(void) {
 #ifdef FAMILIA_QUEST
@@ -501,7 +502,7 @@ void fam_apply_write_masks(void) {
     glColorMask(cw & 1, (cw >> 1) & 1, (cw >> 2) & 1, (cw >> 3) & 1);
     int write_depth = g_dev.rs[D3DRS_ZWRITEENABLE] != 0;
 #ifdef FAMILIA_QUEST
-    if (dash_depth) write_depth = 0;
+    if (depth_mode != DEPTH_GAME) write_depth = 0;
 #endif
     glDepthMask(write_depth ? GL_TRUE : GL_FALSE);
     glStencilMask(g_dev.rs[D3DRS_STENCILWRITEMASK]);
@@ -546,6 +547,34 @@ static void apply_render_state(void) {
     }
     fam_apply_write_masks();
 }
+#ifdef FAMILIA_QUEST
+static void apply_quest_render_state(prog *p, int inset, uint32_t dirty) {
+    float opacity = 1.f;
+    if (p->u_glass_opacity >= 0) {
+        if (g_dev.rs[D3DRS_ALPHABLENDENABLE] &&
+            g_dev.rs[D3DRS_SRCBLEND] == D3DBLEND_SRCALPHA &&
+            g_dev.rs[D3DRS_DESTBLEND] == D3DBLEND_INVSRCALPHA)
+            opacity = quest_glass_opacity(g_dev.xf[D3DTS_WORLD]);
+        if (opacity != p->glass_opacity) {
+            glUniform1f(p->u_glass_opacity, opacity);
+            p->glass_opacity = opacity;
+        }
+    }
+    // LS3D can draw a long bridge's railings after the windows, based on
+    // the mesh centre. Keep testing the panes against the car body, but
+    // don't let them hide later draws. A transform alone can change panes.
+    enum depth_mode mode = inset >= DASH_RADAR ? DEPTH_DASHBOARD :
+                           opacity < 1.f ? DEPTH_CABIN_GLASS : DEPTH_GAME;
+    if (!(dirty & FAM_DIRTY_RS) && mode == depth_mode) return;
+    depth_mode = mode;
+    apply_render_state();
+    // Dashboard sprites always test against the cabin, hands and rim.
+    if (mode == DEPTH_DASHBOARD) {
+        cap(GL_DEPTH_TEST, 1, &G.depth);
+        if (G.zfunc != GL_LEQUAL) { glDepthFunc(GL_LEQUAL); G.zfunc = GL_LEQUAL; }
+    }
+}
+#endif
 static void apply_samplers(const draw_key *key) {
 #ifdef FAMILIA_QUEST
     int world = !key->rhw && g_dev.xf[D3DTS_PROJECTION][11] > .5f && quest_stereo();
@@ -594,17 +623,6 @@ static void apply_uniforms(prog *p, int inset) {
     int project = 1;
 #ifdef FAMILIA_QUEST
     const float *projection = g_dev.xf[D3DTS_PROJECTION];
-    if (p->u_glass_opacity >= 0) {
-        float opacity = 1.f;
-        if (g_dev.rs[D3DRS_ALPHABLENDENABLE] &&
-            g_dev.rs[D3DRS_SRCBLEND] == D3DBLEND_SRCALPHA &&
-            g_dev.rs[D3DRS_DESTBLEND] == D3DBLEND_INVSRCALPHA)
-            opacity = quest_glass_opacity(g_dev.xf[D3DTS_WORLD]);
-        if (opacity != p->glass_opacity) {
-            glUniform1f(p->u_glass_opacity, opacity);
-            p->glass_opacity = opacity;
-        }
-    }
     if (p->eye_frame != g_dev.frame || p->inset != inset || (!k->rhw && update_xf &&
             memcmp(p->projection, projection, sizeof p->projection))) {
         int world = quest_view_uniforms(p->u_eye, p->u_world, k->rhw ? NULL : projection, inset);
@@ -768,17 +786,7 @@ static prog *prepare(uint32_t fvf, int inset) {
     if (d & FAM_DIRTY_RS) g_gen.rs++;
     if (d & FAM_DIRTY_VP) g_gen.vp++;
 #ifdef FAMILIA_QUEST
-    // Dashboard sprites test against the cabin, hands and rim. They must
-    // not write depth or obscure later layers of the same instrument.
-    int mounted = inset >= DASH_RADAR;
-    if ((d & FAM_DIRTY_RS) || mounted != dash_depth) {
-        dash_depth = mounted;
-        apply_render_state();
-        if (mounted) {
-            cap(GL_DEPTH_TEST, 1, &G.depth);
-            if (G.zfunc != GL_LEQUAL) { glDepthFunc(GL_LEQUAL); G.zfunc = GL_LEQUAL; }
-        }
-    }
+    apply_quest_render_state(p, inset, d);
 #else
     if (d & FAM_DIRTY_RS) apply_render_state();
 #endif

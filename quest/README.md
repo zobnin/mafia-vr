@@ -310,8 +310,9 @@ corrections are gentler around centre. In first person, glass keeps 50% of
 its original opacity in open cars, including the Lassiter V16 Charon hearse.
 Enclosed cabins keep 12%. Convertibles follow the position of the roof.
 The renderer follows the car's marked glass panels and also checks for
-unmarked glass near the driver's seat.
-Exterior views retain normal glass.
+unmarked glass near the driver's seat. These windows still test against
+the car body but leave the depth buffer unchanged so bridge railings
+drawn later stay visible. Exterior views retain normal glass.
 
 When a pedestrian drops an open umbrella, it tips onto its handle and
 canopy rim. The game uses the umbrella's shape for ground contact and
@@ -543,6 +544,10 @@ build/quest/check-umbrella
 cc -std=c11 -O2 -fno-strict-aliasing -Ithird_party/pcrecomp/recomp32 -Ithird_party/pcrecomp/win32hle \
     quest/checks/glass.c quest/native/glass.c -lm -o build/quest/check-glass
 build/quest/check-glass
+clang -std=gnu11 -O2 -fno-strict-aliasing -ffunction-sections -fdata-sections -Wl,--gc-sections -DFAMILIA_QUEST \
+    -Iquest/native -Iruntime -Ithird_party/pcrecomp/recomp32 -Ithird_party/pcrecomp/win32hle \
+    $(pkg-config --cflags sdl2) quest/checks/draw.c runtime/gl_load.c -lm -o build/quest/check-draw
+build/quest/check-draw
 clang -std=gnu11 -O2 -fno-strict-aliasing -ffunction-sections -fdata-sections -Wl,--gc-sections -DFAMILIA_QUEST \
     -Iquest/native -Iruntime -Ithird_party/pcrecomp/recomp32 -Ithird_party/pcrecomp/win32hle \
     $(pkg-config --cflags sdl2) quest/checks/stream.c runtime/gl_load.c -lm -o build/quest/check-stream

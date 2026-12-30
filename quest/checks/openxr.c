@@ -20,6 +20,7 @@ static unsigned motionMs, modelMs;
 static int switchItem;
 static uint8_t hitFlag;
 static float healthLoss;
+static float meleeDamage;
 static unsigned sprays;
 void __real_recomp_game_00412140(void) { sprays++; g_esp += 0x18; }
 void __real_recomp_game_00444D20(void) { starts++; g_esp += 8; }
@@ -29,6 +30,7 @@ void __real_recomp_game_0040F1B0(void) {
 }
 void __real_recomp_game_005762A0(void) {
     hitFlag = MEM8(g_ecx + 0x720);
+    meleeDamage = MEMF(g_esp+0x14);
     MEMF(g_ecx + 0x644) -= healthLoss;
     MEM8(g_ecx + 0x1e5) = 0; // A hit lowers the weapon even without a flinch.
     g_ecx = 0;
@@ -87,8 +89,39 @@ static void touch_profile(void) {
     assert(profile_applied==1 && !memcmp(saved,hle_ptr(table),sizeof saved));
 }
 
+static void contact_loop(void);
+static unsigned contactTicks;
 uint32_t hle_call_guest(uint32_t addr, int n, const uint32_t *args) {
-    if (addr == 0x10123450) {
+    if (addr==0x570c6d) {
+        assert(n==43 && g_esi==PLAYER && MEM8(PLAYER+0x5e0)==1);
+        if (!swing.strike.side && swing.kind!=ITEM_FISTS) {
+            assert(!MEM16(PLAYER+0x4a0) && MEM32(PLAYER+0x59c)==2);
+            assert(MEM32(PLAYER+0x5a0)==MEM32(PLAYER+0x570));
+            assert(MEM32(PLAYER+0x5a4)==MEM32(PLAYER+0x56c));
+        }
+        uint32_t sp=g_esp, ecx=g_ecx, eax=g_eax, esi=g_esi;
+        g_esp-=4*(n+1);
+        memcpy(hle_ptr(g_esp+4),args,n*4);
+        contactTicks++;
+        contact_loop();
+        assert(g_esp==sp);
+        g_ecx=ecx;
+        g_eax=eax;
+        g_esi=esi;
+        return 0;
+    }
+    if (addr == 0x5d5920) {
+        assert(n==6);
+        // A curved sweep uses a nested call with the same output buffers.
+        uint32_t esp=g_esp, eax=g_eax;
+        g_esp-=28;
+        memcpy(hle_ptr(g_esp+4),args,24);
+        __wrap_recomp_game_005D5920();
+        assert(g_esp==esp);
+        uint32_t result=g_eax;
+        g_eax=eax;
+        return result;
+    } else if (addr == 0x10123450) {
         assert(n == 2 && args[0] == MODEL && args[1]);
         modelMs += args[1];
     } else if (addr == 0x40e890) {
@@ -487,12 +520,12 @@ static void start_renderer(void) {
 
 static int r3;
 static XrVector2f leftStick, rightStick;
-static Sint16 padRightX;
+static Sint16 padRightX,padFire;
 static int stickActive = 1;
 static XrResult syncResult = XR_SUCCESS;
 static int hiddenFrames, emptyFrames, pumping, insideFrame, imageHeld;
 static const XrSessionState *afterHidden;
-static XrSpaceLocationFlags aimFlags;
+static XrSpaceLocationFlags aimFlags, leftFlags;
 static XrPosef headPose;
 static XrSpaceLocationFlags headFlags;
 static XrEventDataReferenceSpaceChangePending change;
@@ -504,6 +537,7 @@ SDL_bool SDL_HasEvent(Uint32 event) { return SDL_FALSE; }
 int SDL_JoystickSetVirtualButton(SDL_Joystick *j, int key, Uint8 value) { return 0; }
 int SDL_JoystickSetVirtualAxis(SDL_Joystick *j, int axis, Sint16 value) {
     if (axis == SDL_CONTROLLER_AXIS_RIGHTX) padRightX = value;
+    if (axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT) padFire = value;
     return 0;
 }
 XrResult xrSyncActions(XrSession s, const XrActionsSyncInfo *info) {
@@ -515,7 +549,12 @@ XrResult xrGetActionStateBoolean(XrSession s, const XrActionStateGetInfo *info, 
     v->currentState = info->action == actions[R3] && r3;
     return XR_SUCCESS;
 }
+static float analog[4];
 XrResult xrGetActionStateFloat(XrSession s, const XrActionStateGetInfo *info, XrActionStateFloat *v) {
+    for (int i=LT;i<=RG;++i) if (info->action==actions[i]) {
+        v->isActive=1;
+        v->currentState=analog[i-LT];
+    }
     return XR_SUCCESS;
 }
 XrResult xrGetActionStateVector2f(XrSession s, const XrActionStateGetInfo *info, XrActionStateVector2f *v) {
@@ -529,26 +568,28 @@ XrResult xrGetActionStateVector2f(XrSession s, const XrActionStateGetInfo *info,
     return XR_SUCCESS;
 }
 XrResult xrGetActionStatePose(XrSession s, const XrActionStateGetInfo *info, XrActionStatePose *v) {
-    assert(info->action == actions[Aim]);
+    assert(info->action == actions[Aim] || info->action == actions[LeftAim]);
     v->isActive = 1;
     return XR_SUCCESS;
 }
 
 static QuestPulse pulse;
 static unsigned applied, stopped;
+static int hitSide=-1;
 QuestPulse quest_haptics(uint32_t now) { return pulse; }
 void quest_cancel_haptics(void) { pulse = (QuestPulse){0}; }
 XrResult xrApplyHapticFeedback(XrSession s, const XrHapticActionInfo *info, const XrHapticBaseHeader *v) {
     assert(s == session && state == XR_SESSION_STATE_FOCUSED);
-    assert(info->action == actions[LeftHaptic + applied % 2]);
+    assert(info->action == actions[LeftHaptic + (hitSide>=0 ? hitSide : applied%2)]);
+    QuestPulse expected=hitSide>=0 ? hitPulse[hitSide] : pulse;
     const XrHapticVibration *h = (const XrHapticVibration *)v;
-    assert(h->type == XR_TYPE_HAPTIC_VIBRATION && h->amplitude == pulse.amplitude);
-    assert(h->duration == (XrDuration)(pulse.end_ms - SDL_GetTicks()) * 1000000);
+    assert(h->type == XR_TYPE_HAPTIC_VIBRATION && h->amplitude == expected.amplitude);
+    assert(h->duration == (XrDuration)(expected.end_ms - SDL_GetTicks()) * 1000000);
     applied++;
     return XR_SUCCESS;
 }
 XrResult xrStopHapticFeedback(XrSession s, const XrHapticActionInfo *info) {
-    assert(s == session && info->action == actions[LeftHaptic + stopped % 2]);
+    assert(s == session && info->action == actions[LeftHaptic + (hitSide>=0 ? hitSide : stopped%2)]);
     stopped++;
     return XR_SUCCESS;
 }
@@ -579,6 +620,10 @@ static void touch_haptics(void) {
 XrResult xrLocateSpace(XrSpace space, XrSpace base, XrTime time, XrSpaceLocation *loc) {
     loc->pose = space == head ? headPose : identity;
     loc->locationFlags = space == head ? headFlags : aimFlags;
+    if (space==leftAim) {
+        loc->pose.position.x=-.25f;
+        loc->locationFlags=leftFlags;
+    }
     return XR_SUCCESS;
 }
 
@@ -714,6 +759,18 @@ static void recenter(void) {
     headFlags = valid;
     visible_frame();
     assert(anchored && anchor.position.x == .1f);
+    // A missing head pose without a recenter must also break a stroke
+    // immediately, while the previous frame still has a valid camera.
+    analog[3]=1;
+    visible_frame();
+    visible_frame();
+    assert(swing.hand[1].sampled);
+    headFlags=0;
+    visible_frame();
+    assert(!swing.hand[1].sampled && padFire==-32767);
+    analog[3]=0;
+    headFlags=valid;
+    visible_frame();
 }
 
 static void step(int click) {
@@ -1135,30 +1192,30 @@ static void jump_items(void) {
         memcpy(pose, world, sizeof pose);
         for (int i=0; i<2; ++i) {
             MEM32(GAME + 0x2b0c) += 80;
-            animate_item(PLAYER, root, world, world, pose);
+            animate_throw(PLAYER, root, world, pose);
             assert(!memcmp(pose, world, sizeof pose));
         }
         MEM32(PLAYER + 0x70) = melee ? 0xac : 0xa3;
         MEM32(GAME + 0x2b0c) += 80;
-        animate_item(PLAYER, root, world, world, pose);
-        assert(memcmp(pose, world, sizeof pose));
+        animate_throw(PLAYER, root, world, pose);
+        assert((memcmp(pose, world, sizeof pose)!=0)==!melee);
     }
     // A gesture during landing must not queue a follow-up attack.
     MEM32(PLAYER + 0x70) = 0x4067;
     MEM32(PLAYER + 0x234) = UINT32_MAX;
     handTracked = 1;
     hand = identity;
-    float trigger = 0;
+    float axis[SDL_CONTROLLER_AXIS_MAX]={0};
     const float stroke[] = {0,0,.06f,.13f};
     for (unsigned i=0; i<SDL_arraysize(stroke); ++i) {
         hand.position.x = stroke[i];
-        swing_control(1, &trigger, .014f);
+        swing_control(PLAYER,axis,.014f);
     }
-    assert(!swing.pending && !trigger);
+    assert(!swing.pending && !axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT]);
     MEM32(PLAYER + 0x40c) = 1;
     MEM32(PLAYER + 0x70) = 1;
-    swing_control(1, &trigger, .014f);
-    assert(!trigger);
+    swing_control(PLAYER,axis,.014f);
+    assert(!axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT]);
     swing = (Swing){0};
     handTracked = 0;
     MEM32(PLAYER + 0x1e8) = MEM32(PLAYER + 0x70) = 0;
@@ -1215,8 +1272,8 @@ static void foot_actions(void) {
     MEM16(PLAYER + 0x4a0) = 20;
     MEM32(PLAYER + 0x234) = 1;
     MEM32(GAME + 0x2b0c) = 80;
-    animate_item(PLAYER, root, world, world, pose);
-    assert(pose[14] > .5f);
+    animate_throw(PLAYER, root, world, pose);
+    assert(!memcmp(pose,world,sizeof pose));
     swing = (Swing){.kind=ITEM_BAT, .pending=.15f};
     g_ecx = PLAYER;
     __wrap_recomp_game_005937B0();
@@ -1225,7 +1282,7 @@ static void foot_actions(void) {
     MEM32(PLAYER + 0x234) = UINT32_MAX;
     MEM32(GAME + 0x2b0c) += 14;
     memcpy(pose, world, sizeof pose);
-    animate_item(PLAYER, root, world, world, pose);
+    animate_throw(PLAYER, root, world, pose);
     assert(!memcmp(pose, world, sizeof pose));
     switchItem = 0;
     step(0);
@@ -1969,6 +2026,955 @@ static void scope_camera(void) {
     MEM32(PLAYER+0x1e8)=0;
 }
 
+enum { CONTACT_FRAME=0xbee0 };
+static unsigned probes,contactProbe,wallProbe;
+static float targetSphere[4], wallY;
+void __real_recomp_game_005D5920(void) {
+    probes++;
+    g_eax=probes==wallProbe ? 0xba00 : probes==contactProbe ? CONTACT_FRAME : 0;
+    if (targetSphere[3]>0 && !g_eax) {
+        const float *a=APTR(0), *d=APTR(1);
+        float gap[3];
+        for (int j=0;j<3;++j) gap[j]=targetSphere[j]-a[j];
+        float t=fmaxf(0,fminf(1,dot3(gap,d)/dot3(d,d)));
+        for (int j=0;j<3;++j) gap[j]-=t*d[j];
+        if (dot3(gap,gap)<=targetSphere[3]*targetSphere[3]) g_eax=CONTACT_FRAME;
+        if (wallY && a[1]<wallY && a[1]+d[1]>=wallY) g_eax=0xba00;
+    }
+    g_esp+=28;
+}
+
+// Simulate the argument layout of the game's 0x570c6d contact loop,
+// including the nested ray and victim callbacks on the same tick.
+static void contact_loop(void) {
+    uint32_t sp=g_esp;
+    for (unsigned i=0;i<MEM32(PLAYER+0x59c);++i) {
+        g_ecx=0x647f48;
+        g_esp-=28;
+        MEM32(g_esp+4)=PLAYER+0x5b0+i*12;
+        MEM32(g_esp+8)=sp+0x1c;
+        __wrap_recomp_game_005D5920();
+        assert(g_esp==sp);
+        if (!g_eax) continue;
+        assert(g_eax==CONTACT_FRAME);
+        g_ecx=MEM32(g_eax+0x44);
+        g_esp-=36;
+        MEM32(g_esp+4)=1;
+        float base=!swing.strike.side && swing.kind!=ITEM_FISTS ? 4 : 10;
+        MEMF(g_esp+0x14)=MEM32(PLAYER+0x228)==UINT32_MAX ? 2*base : base;
+        MEM32(g_esp+0x18)=PLAYER;
+        __wrap_recomp_game_005762A0();
+        assert(g_esp==sp);
+        MEM8(PLAYER+0x5e0)=0;
+        break;
+    }
+    g_esp+=0xb0;
+}
+
+static void contact_feedback(int side);
+
+static void fist_contacts(int side) {
+    MEM8(PLAYER+0x5e0)=1;
+    float base[16];
+    fam_mat_identity(base);
+    base[12]=5;
+    base[13]=1.68f;
+    trace_melee(PLAYER,base,identity);
+    assert(swing.strike.side==side && swing.strike.finished);
+    // The hand has already come back. Cast out to its furthest position,
+    // on the correct side of the body, in positive game Z.
+    for (int i=0;i<4;++i) {
+        g_esp=0x4000;
+        g_esi=i==2 ? 0xc000 : PLAYER;
+        g_ecx=0x647f48;
+        uint32_t from=g_esi+0x5b0+(i%2)*12, delta=g_esp+(i==3 ? 0x3c : 0x38);
+        MEM32(g_esp+4)=from;
+        MEM32(g_esp+8)=delta;
+        memset(hle_ptr(from),0,12);
+        memset(hle_ptr(delta),0,12);
+        unsigned before=probes;
+        __wrap_recomp_game_005D5920();
+        assert(probes==before+(i<2 ? 2 : 1) && g_esp==0x401c);
+        if (i<2) {
+            assert(fabsf(MEMF(from)-(side ? 5.18f : 4.82f))<.001f);
+            assert(fabsf(MEMF(from+4)-(i ? 1.448f : 1.512f))<.001f);
+            assert(fabsf(MEMF(from+8)+MEMF(delta+8)-.64f)<.001f);
+        } else assert(!MEMF(from) && !MEMF(delta+8));
+    }
+
+    contact_feedback(side);
+    MEM8(PLAYER+0x5e0)=0;
+}
+
+static void contact_feedback(int side) {
+    // Damage from another actor, a different hit type and a blocked
+    // punch do not pulse. A successful hit pulses once on just one hand.
+    const uint32_t npc=0xc000;
+    MEMF(npc+0x644)=100;
+    MEM8(npc+0x720)=0;
+    MEM32(0x4004)=1;
+    MEM32(0x4018)=0xb000;
+    healthLoss=2;
+    hit(npc,0);
+    MEM32(0x4018)=PLAYER;
+    MEM32(0x4004)=0;
+    hit(npc,0);
+    MEM32(0x4004)=1;
+    healthLoss=0;
+    hit(npc,0);
+    assert(!hitPulse[0].amplitude && !hitPulse[1].amplitude);
+    healthLoss=4;
+    hit(npc,0);
+    assert(MEMF(npc+0x644)==92 && swing.strike.hit);
+    assert(hitPulse[side].amplitude>.5f && !hitPulse[!side].amplitude);
+    hitSide=side;
+    unsigned count=applied, stops=stopped;
+    update_haptics(1);
+    frame.predictedDisplayTime+=14000000;
+    hit(npc,0);
+    update_haptics(1);
+    assert(applied==count+1 && stopped==stops);
+    frame.predictedDisplayTime+=60000000;
+    update_haptics(1);
+    assert(stopped==stops+1);
+    hitSide=-1;
+    MEM32(0x4018)=MEM32(0x4004)=0;
+    healthLoss=0;
+}
+
+static unsigned weapon_probe(unsigned index,int hitAt) {
+    g_esp=0x4000;
+    g_ecx=0x647f48;
+    g_esi=PLAYER;
+    uint32_t from=PLAYER+0x5b0+index*12;
+    MEM32(g_esp+4)=from;
+    MEM32(g_esp+8)=g_esp+0x38;
+    memset(hle_ptr(from),0,12);
+    memset(hle_ptr(g_esp+0x38),0,12);
+    unsigned before=probes;
+    contactProbe=hitAt ? before+hitAt : 0;
+    uint8_t window=MEM8(PLAYER+0x5e0);
+    MEM8(PLAYER+0x5e0)=1;
+    __wrap_recomp_game_005D5920();
+    MEM8(PLAYER+0x5e0)=window;
+    assert(g_esp==0x401c && g_eax==(hitAt ? CONTACT_FRAME : 0));
+    return probes-before;
+}
+
+static void contact_power(void) {
+    // Use the native probe and damage wrappers in sequence.
+    // Only a detailed hit on the same actor during the original
+    // contact window may receive the bonus.
+    const uint32_t npc=0xc000;
+    MEM8(CONTACT_FRAME)=0x40;
+    MEM32(CONTACT_FRAME+0x44)=npc;
+    MEM8(npc+0x720)=MEM8(npc+0x1000+0x720)=0;
+    float actual=swing.strike.speed;
+    uint32_t combo=MEM32(PLAYER+0x228);
+    uint8_t window=MEM8(PLAYER+0x5e0);
+    for (int i=0;i<7;i++) {
+        meleeTrace.checked[0]=0;
+        swing.strike.speed=i==0 ? 2.f : i==1 ? 3.5f : 6.f;
+        MEM32(PLAYER+0x228)=i==3 ? UINT32_MAX : 1;
+        assert(weapon_probe(0,3)==3 && meleeTrace.target==npc);
+        MEM32(0x4004)=1;
+        MEM32(0x4018)=PLAYER;
+        MEMF(0x4014)=i==3 ? 20 : 10;
+        thirdPerson=i==5;
+        MEM8(PLAYER+0x5e0)=i!=6;
+        hit(i==4 ? npc+0x1000 : npc,0);
+        thirdPerson=0;
+        assert(fabsf(meleeDamage-(float[]){10,15,20,20,10,10,10}[i])<.001f);
+        assert(!meleeTrace.target && !swing.strike.hit);
+        MEMF(0x4014)=10;
+        hit(npc,0);
+        assert(meleeDamage==10);
+    }
+    meleeTrace.checked[0]=0;
+    MEM32(PLAYER+0x228)=combo;
+    MEM8(PLAYER+0x5e0)=window;
+    swing.strike.speed=actual;
+    MEM8(CONTACT_FRAME)=0;
+    MEM32(CONTACT_FRAME+0x44)=0;
+}
+
+static void hook_contacts(void) {
+    // A right hook goes around the target. Its midpoint lies 8 cm
+    // ahead of the chord and must survive even during a walking combo.
+    for (int queued=0;queued<=1;++queued) {
+        swing=(Swing){0};
+        MEM32(PLAYER+0x1e8)=ITEM_FISTS;
+        float base[16];
+        fam_mat_identity(base);
+        handTracked=1;
+        hand=tracked=identity;
+        fingerInput[1].grip=1;
+        float axis[SDL_CONTROLLER_AXIS_MAX]={0};
+        for (int i=-3;i<=7;++i) {
+            MEM32(PLAYER+0x234)=queued && i<7 ? 1 : UINT32_MAX;
+            float t=fmaxf(0,fminf(1,i/6.f));
+            hand.position=(XrVector3f){.35f-.36f*t,-.12f,-.35f-.08f*sinf(t*3.141593f)};
+            base[12]=.02f*i;
+            swing_control(PLAYER,axis,.014f);
+            trace_melee(PLAYER,base,identity);
+        }
+        MeleePath path=meleeTrace.path[0];
+        assert(path.count>=3 && swing.strike.side==1 && !swing.pending);
+        assert(fabsf(path.point[0][0]-.35f)<.001f);
+        float furthest=0;
+        for (int j=0;j<path.count;++j) furthest=fmaxf(furthest,path.point[j][2]);
+        assert(furthest>.42f);
+        base[12]+=.2f;
+        trace_melee(PLAYER,base,identity);
+        assert(!memcmp(&path,&meleeTrace.path[0],sizeof path));
+        assert(weapon_probe(0,0)==(unsigned)path.count); // Includes the approach.
+        assert(!weapon_probe(0,0));
+        if (queued) {
+            wallProbe=probes+1;
+            MEM8(0xba00)=0;
+            assert(weapon_probe(1,0)==1); // Grip beyond the wall.
+            assert(!weapon_probe(1,0));
+        } else assert(weapon_probe(1,3)==3);
+    }
+    hand=identity;
+    handTracked=0;
+    fingerInput[1].grip=0;
+    swing=(Swing){0};
+}
+
+static void follow_through(void) {
+    float base[16];
+    fam_mat_identity(base);
+    handTracked=1;
+    tracked=hand=identity;
+    fingerInput[1].grip=1;
+    float axis[SDL_CONTROLLER_AXIS_MAX]={0};
+    for (int i=-3;i<=5;++i) {
+        hand.position.z=-.3f-fmaxf(0,i*.04f);
+        swing_control(PLAYER,axis,.014f);
+        trace_melee(PLAYER,base,identity);
+        if (i==3) {
+            assert(weapon_probe(0,0)==2);
+            assert(!weapon_probe(0,0));
+        }
+    }
+    // The first probe already reached .42 m plus 6.5 cm for the knuckles.
+    // The second has not been queried and must still cover the whole approach.
+    assert(weapon_probe(0,0)==3 && fabsf(MEMF(PLAYER+0x5b8)-.485f)<.001f);
+    assert(fabsf(MEMF(0x4040)-.08f)<.001f);
+    assert(weapon_probe(1,0)==2 && MEMF(PLAYER+0x5c4)<.4f);
+    // Do not connect the next movement through an instant stick turn.
+    int samples=swing.strike.count;
+    analog[3]=1;
+    rightStick.x=1;
+    frame.predictedDisplayTime+=frame.predictedDisplayPeriod;
+    input();
+    assert(pendingTurn && swing.strike.finished && swing.strike.count==samples);
+    pendingTurn=0;
+    rightStick.x=analog[3]=0;
+    frame.predictedDisplayTime+=frame.predictedDisplayPeriod;
+    input();
+    swing=(Swing){0};
+}
+
+static void weapon_contacts(void) {
+    // Representative marker layouts. The game packs available nodes,
+    // including the crowbar whose first marker is hit2.
+    const struct {
+        int kind, count;
+        float marker[4][3];
+    } cases[]={
+        {ITEM_BAT,4,{{0,.40f,.67f},{0,.28f,.48f},{0,.16f,.26f},{0,.05f,.08f}}},
+        {ITEM_BAT,3,{{0,.13f,.40f},{0,.17f,.28f},{0,.05f,.08f}}},
+        {ITEM_BLADE,2,{{0,.22f,0},{0,.13f,0}}},
+        {ITEM_BLADE,3,{{.045f,.15f,.08f},{-.045f,.15f,.08f},{0,.18f,0}}}
+    };
+    const uint32_t root=0x25000;
+    float base[16];
+    fam_mat_identity(base);
+    base[12]=5; base[13]=1.68f;
+    // The animated root faces +X far from the controller.
+    const float model[16]={0,0,-1,0, 0,1,0,0, 1,0,0,0, 31,2,9,1};
+    MEM32(root+0xac)=0x21;
+    memcpy(hle_ptr(root+0x10),model,sizeof model);
+    MEM32(PLAYER+0x564)=root;
+    handTracked=1;
+    tracked=identity;
+    uint16_t previous=MEM16(PLAYER+0x4a0);
+    for (unsigned k=0;k<SDL_arraysize(cases);++k) {
+        MEM16(PLAYER+0x4a0)=20+k;
+        MEM32(PLAYER+0x1e8)=cases[k].kind;
+        MEM32(PLAYER+0x59c)=cases[k].count;
+        for (int i=0;i<cases[k].count;++i) {
+            uint32_t marker=root+0x200*(i+1);
+            MEM32(PLAYER+0x5a0+i*4)=marker;
+            MEM32(marker+0xac)=0x21;
+            const float *offset=cases[k].marker[i];
+            MEMF(marker+0x40)=31+offset[2];
+            MEMF(marker+0x44)=2+offset[1];
+            MEMF(marker+0x48)=9-offset[0];
+        }
+        if (!k) {
+            // A stationary hand must not replay an old swing when the
+            // hit nodes appear or a delayed player tick finally runs.
+            for (int delayed=0;delayed<2;++delayed) {
+                swing=(Swing){0};
+                MEM32(PLAYER+0x59c)=delayed ? cases[k].count : 0;
+                hand=identity;
+                for (int i=-3;i<=(delayed ? 26 : 6);++i) {
+                    float axis[SDL_CONTROLLER_AXIS_MAX]={0};
+                    hand.position=(XrVector3f){.02f+.05f*fminf(4,fmaxf(i,0)),-.18f,-.3f};
+                    swing_control(PLAYER,axis,.014f);
+                    if (!delayed) assert(!trace_melee(PLAYER,base,identity));
+                }
+                assert(swing.combo==1);
+                MEM32(PLAYER+0x59c)=cases[k].count;
+                assert(!trace_melee(PLAYER,base,identity));
+            }
+        }
+        // The grip sweeps 36 cm, the tip rotates 90 degrees. Pulling
+        // back must not replace the outward arc with the return stroke.
+        for (int i=-3;i<=14;++i) {
+            float t=fmaxf(0,fminf(1,fminf(i,14-i)/6.f));
+            float angle=fmaxf(0,fminf(i,16-i)/8.f);
+            hand=yaw_origin(identity,-angle*1.57079633f);
+            hand.position=(XrVector3f){.02f+.36f*t,-.18f,-.3f};
+            float axis[SDL_CONTROLLER_AXIS_MAX]={0};
+            swing_control(PLAYER,axis,.014f);
+            trace_melee(PLAYER,base,identity);
+        }
+        assert(swing.strike.finished && (int)meleeTrace.count==cases[k].count);
+        if (!k) contact_power();
+        for (int i=0;i<cases[k].count;++i) {
+            float offset[3];
+            memcpy(offset,cases[k].marker[i],sizeof offset);
+            if (cases[k].kind==ITEM_BAT) {
+                float y=offset[1],z=offset[2],angle=49*.017453293f;
+                offset[0]-=.010f;
+                offset[1]=y*cosf(angle)+z*sinf(angle);
+                offset[2]=.015f+z*cosf(angle)-y*sinf(angle);
+            }
+            const MeleePath *path=&meleeTrace.path[i];
+            const float *a=path->point[0], *b=path->point[path->count-1];
+            assert(fabsf(a[0]-5.02f-offset[0])<.001f && fabsf(a[1]-1.5f-offset[1])<.001f);
+            assert(fabsf(a[2]-.3f-offset[2])<.001f);
+            assert(fabsf(b[0]-5.38f-offset[2])<.001f && fabsf(b[2]-.3f+offset[0])<.001f);
+            if (cases[k].kind==ITEM_BAT && !i) {
+                assert(path->count>=3 && path->count<=MAX_SEGMENTS+1);
+                assert(weapon_probe(i,3)==3);
+                assert(fabsf(MEMF(PLAYER+0x5b0)-a[0])<.001f);
+                assert(fabsf(MEMF(0x4038)-(path->point[1][0]-a[0]))<.001f);
+                assert(!weapon_probe(i,0)); // No replay on the next tick.
+                continue;
+            }
+            if (k==2) assert(path->count==2);
+            if (i==1) {
+                // 0x5712ad already closed the window on the preceding
+                // marker. The next one must not reach through a wall.
+                unsigned before=probes;
+                g_esp=0x4000;
+                g_esi=PLAYER;
+                g_ecx=0x647f48;
+                MEM32(g_esp+4)=PLAYER+0x5b0+i*12;
+                MEM32(g_esp+8)=g_esp+0x38;
+                __wrap_recomp_game_005D5920();
+                assert(!g_eax && g_esp==0x401c && probes==before);
+                wallProbe=probes+2;
+                MEM8(0xba00)=0;
+                // Hand clear, blade through scenery. No damage cast.
+                assert(weapon_probe(i,0)==2 && !weapon_probe(i,0));
+                continue;
+            }
+            // Actors and vehicles on the approach do not replace the
+            // actual sweep with an attack along the weapon shaft.
+            wallProbe=probes+2;
+            MEM8(0xba00)=0x40;
+            // Hit on the last segment. A primary hit must stop the bat
+            // before any intermediate paths can override that contact.
+            assert(weapon_probe(i,path->count+1)==(unsigned)path->count+1);
+            assert(fabsf(MEMF(PLAYER+0x5b0+12*i)+MEMF(0x4038)-b[0])<.001f);
+            assert(!weapon_probe(i,0));
+        }
+        assert(!memcmp(model,hle_ptr(root+0x10),sizeof model));
+        contact_feedback(1);
+        // No reuse in third person, or after swapping items in the
+        // same class even when the engine reuses the model root.
+        thirdPerson=1;
+        assert(weapon_probe(0,0)==1 && !MEMF(PLAYER+0x5b0));
+        thirdPerson=0;
+        MEM16(PLAYER+0x4a0)++;
+        assert(weapon_probe(0,0)==1 && !MEMF(PLAYER+0x5b0));
+    }
+    MEM32(PLAYER+0x564)=MEM32(PLAYER+0x59c)=0;
+    memset(hle_ptr(PLAYER+0x5a0),0,64);
+    MEM16(PLAYER+0x4a0)=previous;
+    // Throwables retain the full analog pull and release. A movement
+    // alone must never wind up, queue a hit, or arm a throw.
+    MEM32(PLAYER+0x1e8)=ITEM_THROWABLE;
+    hand=identity;
+    for (int i=0;i<15;++i) {
+        hand.position.x+=i>3 ? .06f : 0;
+        float pull=i>=9 && i<13 ? .86f : 0;
+        float axis[SDL_CONTROLLER_AXIS_MAX]={[SDL_CONTROLLER_AXIS_TRIGGERRIGHT]=pull};
+        swing_control(PLAYER,axis,.014f);
+        assert(axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT]==pull && !swing.pending && !swing.strike.speed);
+    }
+    MEM32(PLAYER+0x1e8)=0;
+    handTracked=0;
+    hand=identity;
+}
+
+static void direct_combo(uint32_t npc) {
+    // Swing through alternating arcs while walking. First three blows
+    // use speed, the fourth uses Mafia's own finisher. A long gap resets it.
+    swing=(Swing){0};
+    thirdPerson=0;
+    handTracked=1;
+    hitSide=1;
+    MEM32(PLAYER+0x1e8)=ITEM_BAT;
+    MEM32(PLAYER+0x40c)=2;
+    uint32_t time=MEM32(GAME+0x2b0c);
+    healthLoss=1;
+    const unsigned expected[]={1,2,3,4,1,2,1};
+    unsigned attacks=0;
+    for (int i=-5;i<390;i++) {
+        float x=0;
+        for (unsigned n=0;n<SDL_arraysize(expected);++n) {
+            int start=n*36+(n==6 ? 100 : 0);
+            x+=(n%2 ? -1 : 1)*fminf(.28f,fmaxf(0,(i-start)*.049f));
+        }
+        hand=identity;
+        hand.position=(XrVector3f){x,-.18f,-.3f};
+        MEM32(GAME+0x2b0c)=time+14*(i+5);
+        float axis[SDL_CONTROLLER_AXIS_MAX]={0};
+        swing_control(PLAYER,axis,.014f);
+        assert(!axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT] && !swing.pending);
+        float before=MEMF(npc+0x644);
+        contactProbe=probes+3;
+        g_ecx=PLAYER;
+        __wrap_recomp_game_005937B0();
+        if (MEMF(npc+0x644)==before) continue;
+        assert(attacks<SDL_arraysize(expected) && swing.combo==expected[attacks]);
+        assert(fabsf(meleeDamage-(attacks==3 ? 20.f : 15.f))<.001f);
+        assert(MEM32(PLAYER+0x228)==UINT32_MAX);
+        attacks++;
+        update_haptics(0);
+    }
+    assert(attacks==SDL_arraysize(expected));
+    hitSide=-1;
+    MEM32(PLAYER+0x40c)=1;
+    MEM32(GAME+0x2b0c)=time;
+}
+
+// Sweep the actual 2bbat1.4ds marker layout past a small target. Test
+// both the approach and later ticks, with the target between hit nodes.
+static void bat_contacts(uint32_t npc,uint32_t root) {
+    const float yz[][2]={{.39695f,.67370f},{.28392f,.47792f},
+                         {.16030f,.26381f},{.05413f,.07992f}};
+    float base[16];
+    fam_mat_identity(base);
+    MEM32(PLAYER+0x59c)=4;
+    for (int k=0;k<4;++k) {
+        uint32_t node=root+0x200*(k+1);
+        MEM32(PLAYER+0x5a0+4*k)=node;
+        MEM32(node+0xac)=0x21;
+        fam_mat_identity(hle_ptr(node+0x10));
+        MEMF(node+0x44)=yz[k][0];
+        MEMF(node+0x48)=yz[k][1];
+    }
+    hitSide=1;
+    contactProbe=wallProbe=0;
+    for (int k=0;k<3;++k) for (int n=0;n<4;++n) {
+        swing=(Swing){0};
+        MEMF(npc+0x644)=100;
+        float y=(yz[k][0]+yz[k+1][0])*.5f, z=(yz[k][1]+yz[k+1][1])*.5f;
+        targetSphere[0]=n==0 ? -.12f : .07f;
+        targetSphere[1]=-.2f+.656059f*y+.754710f*z;
+        targetSphere[2]=.315f+.656059f*z-.754710f*y+(n==2 ? .15f : 0);
+        targetSphere[3]=.055f;
+        wallY=n==3 ? targetSphere[1]-.08f : 0;
+        for (int i=-4;i<=10;++i) {
+            hand=identity;
+            hand.position=(XrVector3f){-.2f+.05f*fmaxf(i,0),-.2f,-.3f};
+            float axis[SDL_CONTROLLER_AXIS_MAX]={0};
+            swing_control(PLAYER,axis,.014f);
+            if (!trace_melee(PLAYER,base,identity)) continue;
+            melee_contact(PLAYER);
+        }
+        assert(swing.combo==1 && MEMF(npc+0x644)==(n<2 ? 99 : 100));
+        update_haptics(0);
+    }
+    targetSphere[3]=wallY=0;
+    // A short swing driven by the wrist moves the end of the bat much
+    // faster than the Touch. The same grip travel alone is not an attack.
+    enum { SHORT_ARC, STRAIGHT, WRIST, SPIKE, CROWBAR, THIRD, LEAN, PIVOT, RETURN };
+    const int rates[]={36,45,60,72,80,90,120};
+    for (unsigned rate=0;rate<SDL_arraysize(rates);++rate) for (int mode=SHORT_ARC;mode<=RETURN;++mode) {
+        int hz=rates[rate];
+        swing=(Swing){0};
+        MEMF(npc+0x644)=100;
+        MEM32(PLAYER+0x59c)=mode==CROWBAR ? 3 : 4;
+        thirdPerson=mode==THIRD;
+        // A target at the end of the arc. In the pivot case the grip
+        // is already easing back as the tip finishes the strike.
+        float turn=mode==PIVOT ? .85f : mode==RETURN ? .2f : .45f;
+        float x=mode==PIVOT ? .073f : mode==RETURN ? .045f : .0555f;
+        targetSphere[0]=x-.010f*cosf(turn)-.76888f*sinf(turn);
+        targetSphere[1]=-.2f-.010f*sinf(turn)+.76888f*cosf(turn);
+        targetSphere[2]=.4574f;
+        for (int i=-4;i<=hz/4;++i) {
+            float u=fminf(1,fmaxf(0,i/(hz*.075f)));
+            float back=fminf(1,fmaxf(0,i/(hz*.075f)-1));
+            float follow=mode==PIVOT ? back : 0;
+            float angle=mode==STRAIGHT ? 0 : mode==SPIKE ? (i>2 ? .25f : 0) : .25f*(u+follow);
+            if (mode==RETURN) angle-=.25f*back;
+            // On the return test the target enters range only after the
+            // outward pass. Reversing the wrist must not hit it.
+            targetSphere[3]=mode==RETURN && !back ? 0 : .055f;
+            hand=identity;
+            hand.orientation.z=sinf(angle);
+            hand.orientation.w=cosf(angle);
+            hand.position=(XrVector3f){.15f-(mode==WRIST ? 0 : .105f*u)+.04f*follow,-.2f,-.3f};
+            tracked.position.x=mode==LEAN ? -.105f*u : 0;
+            float axis[SDL_CONTROLLER_AXIS_MAX]={0};
+            swing_control(PLAYER,axis,1.f/hz);
+            assert(!axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT]);
+            if (trace_melee(PLAYER,base,identity)) {
+                assert(swing.strike.side && strike_power(ITEM_BAT,swing.strike.speed)==1);
+                melee_contact(PLAYER);
+            }
+        }
+        int expected=mode==SHORT_ARC || mode==PIVOT;
+        assert(swing.combo==(expected || mode==RETURN) && MEMF(npc+0x644)==100-expected);
+        update_haptics(0);
+    }
+    targetSphere[3]=0;
+    tracked=identity;
+    hitSide=-1;
+    memset(hle_ptr(PLAYER+0x5a4),0,12);
+}
+
+// Pull back 24 cm in 80 ms, then drive through a target in front.
+// The pull crosses the normal attack threshold by itself. It must still
+// be able to hit, but an empty pull cannot consume the forward strike.
+static void windup_contacts(uint32_t npc,uint32_t root) {
+    enum { EMPTY, PAUSE, HIT, BLOCK, WALL, RAISE, TURNED, LOOK_DOWN };
+    const struct { int kind, count; float y,z; } weapons[]={
+        {ITEM_BAT,4,.39695f,.67370f}, {ITEM_BAT,3,.13406f,.40130f},
+        {ITEM_BLADE,2,.217f,0}, {ITEM_BLADE,3,.148f,.081f}
+    };
+    const int rates[]={36,45,60,72,80,90,120};
+    uint32_t time=MEM32(GAME+0x2b0c);
+    float base[16];
+    fam_mat_identity(base);
+    tracked=hand=identity;
+    handTracked=hitSide=1;
+    leftTracked=thirdPerson=0;
+    for (unsigned k=0;k<SDL_arraysize(weapons);++k) {
+        int kind=weapons[k].kind;
+        MEM32(PLAYER+0x1e8)=kind;
+        MEM32(PLAYER+0x59c)=weapons[k].count;
+        for (int i=0;i<weapons[k].count;++i) {
+            uint32_t node=root+0x200*(i+1);
+            MEM32(PLAYER+0x5a0+4*i)=node;
+            MEM32(node+0xac)=0x21;
+            fam_mat_identity(hle_ptr(node+0x10));
+            float f=1-i/(float)weapons[k].count;
+            MEMF(node+0x44)=weapons[k].y*f;
+            MEMF(node+0x48)=weapons[k].z*f;
+        }
+        for (unsigned r=0;r<SDL_arraysize(rates);++r) for (int mode=EMPTY;mode<=LOOK_DOWN;++mode) {
+            int hz=rates[r], contact=mode==HIT || mode==BLOCK || mode==WALL;
+            float start=mode==PAUSE ? .28f : .08f;
+            // A pause across the combo deadline must reset the chain.
+            uint32_t last=mode==PAUSE ? 450 : 1000;
+            unsigned previous=mode==HIT ? 3 : 2;
+            tracked=mode==TURNED ? yaw_origin(identity,1.5707963f) : identity;
+            // Same quarter turn, now looking straight down at the hands.
+            if (mode==LOOK_DOWN) tracked.orientation=(XrQuaternionf){-.5f,.5f,.5f,.5f};
+            swing=(Swing){.direct=1,.owner=PLAYER,.kind=kind,.item=MEM16(PLAYER+0x4a0),
+                          .combo=previous,.lastAttack=last};
+            MEMF(npc+0x644)=100;
+            healthLoss=1;
+            int pulled=0,forward=0;
+            for (int i=-4;i<=(start+.14f)*hz;++i) {
+                float t=i/(float)hz;
+                float d=.24f*fminf(1,fmaxf(0,t/.08f))-.48f*fminf(1,fmaxf(0,(t-start)/.12f));
+                hand.position=(XrVector3f){.15f,-.2f,-.45f};
+                if (mode==RAISE) hand.position.y+=d;
+                else if (mode==TURNED || mode==LOOK_DOWN) hand.position.x+=d;
+                else hand.position.z+=d;
+                MEM32(GAME+0x2b0c)=1500+i*1000/hz;
+                float axis[SDL_CONTROLLER_AXIS_MAX]={0};
+                swing_control(PLAYER,axis,1.f/hz);
+                assert(!axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT]);
+                if (!trace_melee(PLAYER,base,identity)) continue;
+                int drive=d<-.05f;
+                if (drive) forward++;
+                if (!drive && t<=.08f) pulled++;
+                if (!contact && !drive && t<=.08f)
+                    assert(swing.combo==previous && swing.lastAttack==last);
+                healthLoss=mode==BLOCK && !drive ? 0 : 1;
+                wallProbe=mode==WALL && !drive ? probes+1 : 0;
+                contactProbe=drive || mode==HIT || mode==BLOCK ? probes+3 : 0;
+                melee_contact(PLAYER);
+                if (contact && !drive) assert(swing.cooldown>0);
+            }
+            assert(pulled && !!forward==!contact);
+            assert(MEMF(npc+0x644)==(mode==BLOCK || mode==WALL ? 100 : 99));
+            if (contact) assert(swing.cooldown>0);
+            assert(swing.combo==(mode==PAUSE ? 1 : previous+(mode!=WALL)));
+            if (mode==HIT) assert(meleeDamage==20);
+            update_haptics(0);
+        }
+    }
+    tracked=identity;
+    hitSide=-1;
+    contactProbe=wallProbe=0;
+    MEM32(GAME+0x2b0c)=time;
+    memset(hle_ptr(PLAYER+0x5a4),0,12);
+}
+
+static void direct_contacts(void) {
+    enum { IMMEDIATE, FOLLOW_THROUGH, BLOCKED, WALL, EXTERIOR };
+    const uint32_t npc=0xc000, root=0x25000, marker=root+0x200;
+    const int kinds[]={ITEM_FISTS,ITEM_KNUCKLES,ITEM_BLADE,ITEM_BAT};
+    uint32_t combo=MEM32(PLAYER+0x228);
+    MEM32(PLAYER+0x228)=UINT32_MAX; // Stale charged clip must not leak into a new gesture.
+    MEM32(PLAYER+0x59c)=1;
+    MEM32(PLAYER+0x5a0)=marker;
+    MEM32(PLAYER+0x564)=root;
+    MEM32(root+0xac)=MEM32(marker+0xac)=0x21;
+    fam_mat_identity(hle_ptr(root+0x10));
+    fam_mat_identity(hle_ptr(marker+0x10));
+    MEMF(marker+0x48)=.4f;
+    MEM8(0xba00)=0;
+    MEM8(CONTACT_FRAME)=0x40;
+    MEM32(CONTACT_FRAME+0x44)=npc;
+    MEM32(PLAYER+0x5b0)=0x12345678;
+    MEM32(PLAYER+0x234)=1; // Upper body busy for the entire test.
+    tracked=identity;
+    for (int k=0;k<4;++k) for (int scenario=IMMEDIATE;scenario<=EXTERIOR;++scenario) {
+        int kind=kinds[k], fist=punch_item(kind), side=kind!=ITEM_FISTS;
+        swing=(Swing){0};
+        handTracked=side;
+        leftTracked=!side;
+        fingerInput[side].grip=1;
+        MEM32(PLAYER+0x1e8)=kind;
+        MEMF(npc+0x644)=100;
+        healthLoss=scenario==BLOCKED ? 0 : 4;
+        unsigned start=contactTicks, pulses=applied;
+        hitSide=side;
+        thirdPerson=scenario==EXTERIOR;
+        int contacted=0, pressed=0;
+        for (int i=-4;i<38;++i) {
+            hand=leftHand=identity;
+            float d=fminf(.32f,fmaxf(0,.049f*i));
+            hand.position=leftHand.position=(XrVector3f){.15f+(fist ? 0 : d),-.2f,-.30f-(fist ? d : 0)};
+            float axis[SDL_CONTROLLER_AXIS_MAX]={0};
+            if (thirdPerson && i==7) MEM32(PLAYER+0x234)=UINT32_MAX;
+            swing_control(PLAYER,axis,.014f);
+            pressed+=axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT]>0;
+            int ready=scenario!=FOLLOW_THROUGH || contactTicks>start;
+            wallProbe=scenario==WALL ? probes+1 : 0;
+            contactProbe=ready ? probes+(kind==ITEM_FISTS && contactTicks==start ? 2 : 3) : 0;
+            g_ecx=PLAYER;
+            g_esi=0xabab;
+            g_esp=0x4000;
+            __wrap_recomp_game_005937B0();
+            assert(g_esi==0xabab && g_esp==0x4000);
+            assert(MEM32(PLAYER+0x5b0)==0x12345678 && !MEM8(PLAYER+0x5e0));
+            assert(MEM32(PLAYER+0x228)==UINT32_MAX);
+            if (thirdPerson || !swing.strike.speed) continue;
+            assert(!swing.pending && !swing.pulse);
+            if (scenario==WALL) assert(!swing.strike.hit);
+            else if (ready && !contacted) {
+                contacted=1;
+                assert(swing.strike.hit && !meleeTrace.target);
+                assert(meleeDamage>10 && meleeDamage<20);
+                assert(!!hitPulse[side].amplitude==(scenario!=BLOCKED));
+            }
+            // A second simulation step on this frame must never hit again.
+            unsigned before=contactTicks;
+            g_ecx=PLAYER;
+            __wrap_recomp_game_005937B0();
+            assert(contactTicks==before);
+        }
+        unsigned damaged=scenario==IMMEDIATE || scenario==FOLLOW_THROUGH;
+        assert(!!pressed==thirdPerson && contacted==(damaged || scenario==BLOCKED));
+        if (scenario==WALL) assert(contactTicks>start);
+        else assert(contactTicks-start==(thirdPerson ? 0 : 1+(scenario==FOLLOW_THROUGH)));
+        assert(MEMF(npc+0x644)==(damaged ? 96 : 100));
+        MEM32(PLAYER+0x234)=1;
+        assert(applied-pulses==damaged);
+        update_haptics(0);
+        hitSide=-1;
+        fingerInput[side].grip=0;
+    }
+    direct_combo(npc);
+    bat_contacts(npc,root);
+    windup_contacts(npc,root);
+    handTracked=leftTracked=0;
+    healthLoss=0;
+    contactProbe=0;
+    MEM8(CONTACT_FRAME)=0;
+    MEM32(CONTACT_FRAME+0x44)=0;
+    MEM32(PLAYER+0x228)=combo;
+    MEM32(PLAYER+0x234)=UINT32_MAX;
+    MEM32(PLAYER+0x1e8)=MEM32(PLAYER+0x564)=MEM32(PLAYER+0x59c)=0;
+    MEM32(PLAYER+0x5a0)=MEM32(PLAYER+0x5b0)=0;
+    swing=(Swing){0};
+}
+
+static void support_controls(void) {
+    const uint32_t gun=0x20000, tip=0x20400;
+    MEM32(PLAYER+0x564)=gun;
+    MEM8(PLAYER+0x1e5)=1;
+    MEM32(gun+0xac)=MEM32(tip+0xac)=0x21;
+    fam_mat_identity(hle_ptr(gun+0x10));
+    fam_mat_identity(hle_ptr(tip+0x10));
+    MEMF(tip+0x40)=.02f;
+    MEMF(tip+0x44)=.05f;
+    leftTracked=handTracked=1;
+    hand=leftHand=tracked=identity;
+    hand.orientation.z=hand.orientation.w=sqrtf(.5f);
+    for (int k=0;k<4;++k) {
+        swing=(Swing){0};
+        MEM32(PLAYER+0x210)=k ? tip : 0;
+        MEM32(PLAYER+0x1e8)=k==3 ? 1 : k ? 2 : ITEM_BAT;
+        MEMF(tip+0x48)=(float[]){0,.517f,.819f,.1876f}[k];
+        for (int i=-4;i<12;++i) {
+            float axis[SDL_CONTROLLER_AXIS_MAX]={0};
+            float fire=k==3 && i>=1 && i<=5 ? .94f : 0;
+            axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT]=fire;
+            float t=fmaxf(i,0)*.05f;
+            hand.position=(XrVector3f){.06f,-.2f,-.3f-t};
+            leftHand.position=hand.position;
+            // 90 degree roll around the controller ray. Include the
+            // gun's lateral muzzle offset in the support location.
+            leftHand.position.x+=(float[]){-.1009f,.07205f,.032f,.01f}[k];
+            leftHand.position.y+=(float[]){-.02748f,-.03997f,-.02f,-.10f}[k];
+            leftHand.position.z-=(float[]){.03121f,.26836f,.819f*.38f,.02f}[k];
+            fingerInput[0].grip=i>=-2 && i<7;
+            swing_control(PLAYER,axis,.014f);
+            assert(axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT]==fire);
+            // Gun geometry becomes available on the first player tick.
+            // After that, squeezing or releasing cannot arm a left jab.
+            if (!k || i>-4) assert(!swing.hand[0].sampled);
+            if (k) {
+                g_ecx=PLAYER;
+                __wrap_recomp_game_005937B0();
+                assert(fabsf(swing.gun.x+.02f)<.0001f && fabsf(swing.gun.y+.05f)<.0001f);
+                assert(fabsf(swing.gun.barrel-MEMF(tip+0x48))<.0001f);
+                assert(!swing.strike.speed);
+                if (k==3) {
+                    // The grip cannot tilt the barrel or move its ray.
+                    assert(fabsf(tickGun[8])+fabsf(tickGun[9])<.0001f && tickGun[10]>.9999f);
+                    assert(fabsf(tickGun[12]-.11f)<.0001f);
+                }
+            }
+        }
+        if (!k) assert(swing.strike.speed && swing.strike.side && strike_kind(&swing)==ITEM_BAT);
+        if (k) {
+            // Repeat after a menu transition with tracking still lost.
+            // There is no previous pose of the gun in that case.
+            XrVector3f grip=leftHand.position;
+            for (int resume=0;resume<3;++resume) {
+                fingerInput[0].grip=resume!=2;
+                float axis[SDL_CONTROLLER_AXIS_MAX]={0};
+                if (resume) swing_control(0,axis,.014f);
+                for (int i=-3;i<=2;++i) {
+                    handTracked=i==2;
+                    leftHand.position.z=grip.z+.035f*(2-fmaxf(i,0));
+                    swing_control(PLAYER,axis,.014f);
+                    // The right controller returns as the left hand
+                    // reaches the grip. This is not a 7 cm jab.
+                    assert(!swing.strike.speed && !swing.combo && !swing.cooldown);
+                    assert(swing.hand[0].sampled==!handTracked);
+                    g_ecx=PLAYER;
+                    __wrap_recomp_game_005937B0();
+                    if (!handTracked)
+                        assert(!memcmp(tickGun,hle_ptr(gun+0x10),sizeof tickGun));
+                }
+            }
+            assert(supporting_weapon(hand,leftHand));
+            MEM32(PLAYER+0x210)=0;
+            assert(!supporting_weapon(hand,leftHand));
+            MEM32(PLAYER+0x210)=tip;
+            MEM32(PLAYER+0x564)=tip;
+            assert(!supporting_weapon(hand,leftHand));
+            MEM32(PLAYER+0x564)=gun;
+        }
+        // With the same weapon, pull away, close the hand and jab.
+        fingerInput[0].grip=1;
+        for (int i=-23;i<=4;++i) {
+            float axis[SDL_CONTROLLER_AXIS_MAX]={0};
+            leftHand.position=(XrVector3f){-.30f,-.1f,-.3f-.04f*fmaxf(i,0)};
+            swing_control(PLAYER,axis,.014f);
+        }
+        assert(swing.strike.speed && !swing.strike.side && strike_kind(&swing)==ITEM_FISTS);
+    }
+    fingerInput[0].grip=0;
+    MEM32(PLAYER+0x564)=MEM32(PLAYER+0x210)=MEM32(PLAYER+0x1e8)=0;
+    MEM8(PLAYER+0x1e5)=0;
+    handTracked=leftTracked=0;
+    hand=leftHand=identity;
+    swing=(Swing){0};
+}
+
+static void brass_contacts(void) {
+    float base[16];
+    fam_mat_identity(base);
+    uint16_t saved=MEM16(PLAYER+0x4a0);
+    MEM16(PLAYER+0x4a0)=2;
+    MEM32(PLAYER+0x1e8)=ITEM_KNUCKLES;
+    handTracked=1;
+    tracked=hand=identity;
+    hand.orientation.z=hand.orientation.w=sqrtf(.5f);
+    for (int i=-3;i<8;++i) {
+        float axis[SDL_CONTROLLER_AXIS_MAX]={0};
+        hand.position=(XrVector3f){.1f,-.2f,-.3f-.04f*fmaxf(i,0)};
+        swing_control(PLAYER,axis,.014f);
+        trace_melee(PLAYER,base,identity);
+    }
+    assert(meleeTrace.count==2 && swing.strike.side);
+    for (int i=0;i<2;++i) {
+        const MeleePath *path=meleeTrace.path+i;
+        const float *p=path->point[path->count-1];
+        float y=i ? -.026f : .0285f, z=i ? .0556f : .0693f;
+        float a=9*.017453293f;
+        assert(fabsf(p[0]-(.104f-.8f*(y*cosf(a)+z*sinf(a))))<.0001f);
+        assert(fabsf(p[1]+.194f)<.0001f);
+        assert(fabsf(p[2]-(.573f+.8f*(z*cosf(a)-y*sinf(a))))<.0001f);
+    }
+    // On the very first sweep the brass already protrudes beyond the
+    // grip. A thin wall in that gap must stop both probes.
+    MEM8(0xba00)=0;
+    for (int i=0;i<2;++i) {
+        wallProbe=probes+2;
+        assert(weapon_probe(i,0)==2);
+        assert(fabsf(MEMF(PLAYER+0x5b8+12*i)-.293f)<.0001f);
+    }
+    wallProbe=0;
+    handTracked=0;
+    hand=identity;
+    MEM16(PLAYER+0x4a0)=saved;
+    MEM32(PLAYER+0x1e8)=0;
+    swing=(Swing){0};
+}
+
+static void offhand_contacts(void) {
+    const uint32_t npc=0xc000, first=0x25200, second=0x25400;
+    uint16_t saved=MEM16(PLAYER+0x4a0);
+    MEM32(PLAYER+0x570)=first;
+    MEM32(PLAYER+0x56c)=second;
+    MEM32(first+0xac)=MEM32(second+0xac)=0x21;
+    fam_mat_identity(hle_ptr(first+0x10));
+    fam_mat_identity(hle_ptr(second+0x10));
+    MEM8(CONTACT_FRAME)=0x40;
+    MEM32(CONTACT_FRAME+0x44)=npc;
+    tracked=leftHand=identity;
+    thirdPerson=handTracked=0;
+    leftTracked=1;
+    hitSide=0;
+    healthLoss=4;
+    fingerInput[0].grip=1;
+    for (unsigned kind=1;kind<=ITEM_BAT;++kind) {
+        swing=(Swing){0};
+        MEM32(PLAYER+0x1e8)=kind;
+        MEM16(PLAYER+0x4a0)=20+kind;
+        unsigned count=kind==ITEM_BAT ? 4 : kind==ITEM_BLADE ? 3 : kind==ITEM_KNUCKLES ? 2 : 0;
+        MEM32(PLAYER+0x59c)=count;
+        for (int i=0;i<4;++i) MEM32(PLAYER+0x5a0+i*4)=0x26000+i*0x200;
+        MEMF(npc+0x644)=100;
+        unsigned start=contactTicks, pulses=applied;
+        for (int i=-4;i<=14;++i) {
+            leftHand.position=(XrVector3f){-.19f,-.2f,-.30f-.035f*fmaxf(0,i)};
+            float axis[SDL_CONTROLLER_AXIS_MAX]={0};
+            swing_control(PLAYER,axis,.014f);
+            assert(!axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT]);
+            contactProbe=probes+2;
+            g_ecx=PLAYER;
+            g_esi=0xabab;
+            g_esp=0x4000;
+            __wrap_recomp_game_005937B0();
+            assert(g_esi==0xabab && g_esp==0x4000);
+            assert(MEM16(PLAYER+0x4a0)==20+kind && MEM32(PLAYER+0x1e8)==kind);
+            assert(MEM32(PLAYER+0x59c)==count);
+            for (unsigned j=0;j<4;++j) assert(MEM32(PLAYER+0x5a0+j*4)==0x26000+j*0x200);
+        }
+        assert(contactTicks==start+1 && swing.strike.hit && !swing.strike.side);
+        assert(applied==pulses+1 && MEMF(npc+0x644)==96);
+        assert(fabsf(meleeDamage-4*strike_power(ITEM_FISTS,2.5f))<.001f);
+        update_haptics(0);
+    }
+    hitSide=-1;
+    leftTracked=healthLoss=contactProbe=0;
+    fingerInput[0].grip=0;
+    MEM8(CONTACT_FRAME)=MEM32(CONTACT_FRAME+0x44)=0;
+    MEM32(PLAYER+0x570)=MEM32(PLAYER+0x56c)=0;
+    MEM32(PLAYER+0x1e8)=MEM32(PLAYER+0x59c)=0;
+    memset(hle_ptr(PLAYER+0x5a0),0,16);
+    MEM16(PLAYER+0x4a0)=saved;
+    swing=(Swing){0};
+}
+
+static void bare_fist_controls(void) {
+    assert(MEM32(GAME+0x5c)==WALK_VIEW && active_character()==PLAYER);
+    MEM32(PLAYER+0x40c)=1;
+    MEM32(PLAYER+0x234)=UINT32_MAX;
+    tracked=identity;
+    // Even with no tracking, pressing or releasing the trigger never
+    // attacks. Drawing a gun still requires releasing a held trigger.
+    int melee[]={ITEM_FISTS,ITEM_KNUCKLES,ITEM_BLADE,ITEM_BAT};
+    for (int i=0;i<4;++i) {
+        MEM32(PLAYER+0x1e8)=melee[i];
+        analog[1]=1;
+        step(0);
+        assert(padFire==-32767 && fingerInput[1].trigger==1);
+        MEM32(PLAYER+0x1e8)=1;
+        step(0);
+        assert(padFire==-32767);
+        analog[1]=0;
+        step(0);
+        analog[1]=1;
+        step(0);
+        assert(padFire==32767);
+        analog[1]=0;
+        step(0);
+    }
+    for (int item=0;item<4;++item) for (int side=0;side<2;++side) {
+        int kind=melee[item];
+        MEM32(PLAYER+0x1e8)=kind;
+        for (int closed=0;closed<2;++closed) {
+            swing=(Swing){0};
+            handTracked=side;
+            leftTracked=!side;
+            int wasDown=0,pressed=0,released=0;
+            fingerInput[side].grip=closed;
+            for (int i=0;i<16;++i) {
+                float reach=.055f*fmaxf(0,fminf(i-3,13-i));
+                hand=leftHand=identity;
+                hand.position=leftHand.position=(XrVector3f){side ? .18f : -.18f,-.2f,-.30f-reach};
+                float axis[SDL_CONTROLLER_AXIS_MAX]={[SDL_CONTROLLER_AXIS_TRIGGERRIGHT]=1};
+                swing_control(PLAYER,axis,.014f);
+                int down=axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT]>0;
+                pressed+=down && !wasDown;
+                released+=!down && wasDown;
+                wasDown=down;
+            }
+            int expected=side && kind!=ITEM_FISTS ? 1 : closed;
+            assert(!pressed && !released);
+            assert(!!swing.strike.speed==expected && !swing.pending);
+            if (kind==ITEM_FISTS && closed) fist_contacts(side);
+        }
+    }
+    handTracked=leftTracked=0;
+    MEM32(PLAYER+0x1e8)=ITEM_FISTS;
+    swing=(Swing){0};
+    step(0);
+}
+
 static void hand_tracking(void) {
     const XrSpaceLocationFlags valid = XR_SPACE_LOCATION_POSITION_VALID_BIT |
                                       XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
@@ -1976,12 +2982,25 @@ static void hand_tracking(void) {
     const XrSpaceLocationFlags rot = XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
     MEM32(PLAYER + 0x1e8) = 1;
     check_fire(valid | pos | rot, 1);
+    assert(!leftTracked);
+    leftFlags=valid | pos | rot;
     check_fire(valid, 0);
+    assert(leftTracked && leftHand.position.x==-.25f);
+    leftFlags=valid;
     check_fire(valid | pos, 0);
+    assert(!leftTracked);
     check_fire(valid | rot, 0);
     check_fire(0, 0);
     check_fire(valid | pos | rot, 1);
     MEM32(PLAYER + 0x1e8) = 0;
+    analog[0]=.27f; analog[1]=.44f;
+    analog[2]=.18f; analog[3]=.32f;
+    input();
+    assert(fingerInput[0].trigger==.27f && fingerInput[1].trigger==.44f);
+    assert(fingerInput[0].grip==.18f && fingerInput[1].grip==.32f);
+    memset(analog,0,sizeof analog);
+    input();
+    assert(!fingerInput[0].grip && !fingerInput[1].trigger);
 }
 
 static void focus_loss(void) {
@@ -2046,6 +3065,8 @@ int main(void) {
     pad = (SDL_Joystick *)guest;
     session = (XrSession)(uintptr_t)1;
     head = (XrSpace)(uintptr_t)2;
+    rightAim = (XrSpace)(uintptr_t)3;
+    leftAim = (XrSpace)(uintptr_t)4;
     stereo = frame.shouldRender = 1;
     frame.predictedDisplayPeriod = 14000000;
     state = XR_SESSION_STATE_FOCUSED;
@@ -2086,6 +3107,14 @@ int main(void) {
     hand_tracking();
     focus_loss();
     touch_haptics();
+    bare_fist_controls();
+    hook_contacts();
+    follow_through();
+    weapon_contacts();
+    support_controls();
+    brass_contacts();
+    direct_contacts();
+    offhand_contacts();
     XrSwapchainImageOpenGLESKHR image = {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR, .image=5};
     images = &image;
     attach = mock_attach;

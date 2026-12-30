@@ -99,6 +99,10 @@ static void layout_tests(void) {
     assert(camera==views+1 && switched==screens+1);
 
     layout_assign(foot,TK_RT,TK_RG);
+    assert(!frame(TOUCH_FOOT,19591,KEY(RIGHTSTICK),0,0,0));
+    assert(frame(TOUCH_FOOT,19592,KEY(RIGHTSTICK),0,0,1)==KEY(RIGHTSHOULDER));
+    assert(!frame(TOUCH_FOOT,19593,0,0,0,0));
+
     assert(frame(TOUCH_GUNNER,19600,0,0,0,.75f)==KEY(RIGHTSHOULDER));
     assert(!axes[SDL_CONTROLLER_AXIS_TRIGGERRIGHT]);
     assert(!frame(TOUCH_GUNNER,19610,KEY(RIGHTSHOULDER),0,0,0));
@@ -190,6 +194,19 @@ int main(void) {
     assert(!frame(TOUCH_FOOT, 50, KEY(B), 0, 0, 1));
     assert(axes[SDL_CONTROLLER_AXIS_TRIGGERRIGHT] == 0);
 
+    // Both fists are free. Either release order of X + right grip
+    // must end crouching without toggling the map.
+    for (int first=0;first<2;++first) {
+        Uint32 x=KEY(X), rg=KEY(RIGHTSHOULDER);
+        assert(!frame(TOUCH_FOOT,50,grips,0,0,0));
+        assert(!frame(TOUCH_FOOT,50,first ? rg : x,0,0,0));
+        assert(frame(TOUCH_FOOT,50,x|grips,0,0,0)==rg);
+        assert(!frame(TOUCH_FOOT,50,first ? x : rg,0,0,0));
+        assert(!frame(TOUCH_FOOT,50,0,0,0,0) && !state.map_open);
+    }
+    flat=1;
+    assert(frame(TOUCH_FOOT,50,grips,0,0,0)==grips);
+    flat=0;
     // The same physical button opens and closes the map in both modes.
     for (int car=0; car<=1; ++car) {
         enum TouchMode mode = car ? TOUCH_CAR : TOUCH_FOOT;

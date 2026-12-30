@@ -36,18 +36,6 @@ const float *quest_select_wheel(const char *family, uint32_t node) {
     return NULL;
 }
 
-// Read through the running game's own rw_data.dll mounts on the game thread.
-// The buffer is in guest memory. dtaRead stops at EOF and returns the byte count.
-static unsigned read_asset(void *buf, unsigned limit, const char *name) {
-    uint32_t va = hle_va(buf);
-    SDL_strlcpy(buf,name,limit);
-    uint32_t file = hle_call_guest(0x110018a0,2,(uint32_t[]){va,1});
-    if (file == UINT32_MAX) return 0;
-    uint32_t n = hle_call_guest(0x110025c0,3,(uint32_t[]){file,va,limit});
-    hle_call_guest(0x110023e0,1,&file);
-    return n < limit ? n : 0;
-}
-
 static void init_program(void) {
     const char *vs =
         "#version 300 es\n#extension GL_OVR_multiview2 : require\n"
@@ -108,7 +96,7 @@ static int upload_paint(void *arg) {
 
 static int load_paint(int atlas, void *buf, unsigned limit, const char *path) {
     if (textures[atlas]) return 1;
-    unsigned size=read_asset(buf,limit,path);
+    unsigned size=quest_read_asset(buf,limit,path);
     if (!size) return 0;
     SDL_Surface *bmp=SDL_LoadBMP_RW(SDL_RWFromConstMem(buf,size),1);
     if (!bmp) return 0;
@@ -156,7 +144,7 @@ static void init_wheel(Prop *prop, enum WheelKind kind) {
     const char *path = atlas ? "maps\\FMVvol.bmp" : "maps\\2bh.bmp";
     void *buf=hle_heap_alloc(LIMIT,0);
     if (!buf) return;
-    unsigned size=read_asset(buf,LIMIT,models[kind]);
+    unsigned size=quest_read_asset(buf,LIMIT,models[kind]);
     WheelMesh *mesh=malloc(sizeof *mesh);
     int ok=mesh && wheel_decode(mesh,buf,size,path+5) && load_paint(atlas,buf,LIMIT,path);
     hle_heap_free(buf);

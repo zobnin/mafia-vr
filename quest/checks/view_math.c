@@ -391,7 +391,12 @@ static void cockpit_tests(void) {
     equal(dash.to_view[14],.61f);
 }
 
-static void punch_tests(int hz) {
+static int swing_input(Swing *s,int kind,const XrPosef *pose,XrQuaternionf view,
+                       float dt,enum SwingPhase phase,int blocked) {
+    return swing_hands(s,kind,NULL,pose,(XrPosef){.orientation=view},dt,blocked ? SWING_BLOCKED : phase,0);
+}
+
+static void punch_tests(int hz,int kind) {
     float dt=1.f/hz;
     XrQuaternionf front=center.orientation, left=yaw_origin(center,1.5707963f).orientation;
     XrPosef p=center;
@@ -406,7 +411,7 @@ static void punch_tests(int hz) {
             float t=i*dt;
             float reach=fminf(.20f,fmaxf(0,2.2f*fminf(t-.2f,.7f-t)));
             p.position=(XrVector3f){punch ? -reach : 0,0,punch ? 0 : -reach};
-            int press=swing_input(&s,ITEM_KNUCKLES,&p,view,dt,0,0);
+            int press=swing_input(&s,kind,&p,view,dt,0,0);
             events+=press&&!down;
             down=press;
             if (press) assert(t>.2f && t<.4f);
@@ -420,41 +425,99 @@ static void punch_tests(int hz) {
         XrQuaternionf view=i<hz/4 ? p.orientation : front;
         if (i>=hz/4 && i<hz/2) p.position.x+=2.5f*dt;
         if (i>=hz/2) p.position.z+=(i<3*hz/4 ? 2.5f : -.9f)*dt;
-        assert(!swing_input(&s,ITEM_KNUCKLES,&p,view,dt,0,0));
+        assert(!swing_input(&s,kind,&p,view,dt,0,0));
     }
-    // A single sample, lost tracking, busy player or a real trigger pull
+    // A single sample, lost tracking, busy player or the map modifier
     // cannot complete a gesture or queue it for later.
     p.position.z-=3.f*dt;
-    assert(!swing_input(&s,ITEM_KNUCKLES,&p,front,dt,0,0));
-    assert(!swing_input(&s,ITEM_KNUCKLES,NULL,front,dt,0,0));
+    assert(!swing_input(&s,kind,&p,front,dt,0,0));
+    assert(!swing_input(&s,kind,NULL,front,dt,0,0));
     for (int i=0;i<hz/8;i++) {
         p.position.z-=2.5f*dt;
-        assert(!swing_input(&s,ITEM_KNUCKLES,&p,front,dt,0,0));
+        assert(!swing_input(&s,kind,&p,front,dt,0,0));
     }
     for (int block=0;block<2;block++) {
         for (int i=0;i<hz/5;i++)
-            assert(!swing_input(&s,ITEM_KNUCKLES,&p,front,dt,0,0));
+            assert(!swing_input(&s,kind,&p,front,dt,0,0));
         for (int i=0;i<hz/8;i++) {
             p.position.z-=2.5f*dt;
-            assert(!swing_input(&s,ITEM_KNUCKLES,&p,front,dt,block,!block));
+            assert(!swing_input(&s,kind,&p,front,dt,block,!block));
         }
     }
     for (int i=0;i<hz/5;i++)
-        assert(!swing_input(&s,ITEM_KNUCKLES,&p,front,dt,0,0));
+        assert(!swing_input(&s,kind,&p,front,dt,0,0));
     // Changing items also cancels a pulse that is still in progress.
     for (int i=0;i<hz/8;i++) {
         p.position.z-=2.5f*dt;
-        if (swing_input(&s,ITEM_KNUCKLES,&p,front,dt,0,0)) break;
+        if (swing_input(&s,kind,&p,front,dt,0,0)) break;
     }
-    assert(s.physical && s.pulse>0);
-    assert(!swing_input(&s,ITEM_BAT,&p,front,dt,0,0) && !s.physical);
+    assert(s.strike.speed && s.pulse>0);
+    assert(!swing_input(&s,ITEM_BAT,&p,front,dt,0,0) && !s.strike.speed);
     for (int kind=0;kind<=7;kind++) {
-        if (kind==ITEM_KNUCKLES || swing_item(kind)) continue;
+        if (punch_item(kind) || swing_item(kind)) continue;
         for (int i=0;i<hz/2;i++) {
             if (i>=hz/4) p.position.z-=2.5f*dt;
             assert(!swing_input(&s,kind,&p,front,dt,0,0));
         }
     }
+}
+
+static void bare_hand_tests(int hz) {
+    float dt=1.f/hz;
+    for (int motion=0;motion<12;++motion) {
+        Swing s={0};
+        XrPosef left=center,right=center;
+        int down=0,events=0;
+        for (int i=0;i<hz;i++) {
+            float t=i*dt;
+            float reach=fmaxf(0,fminf(.24f,3.8f*fminf(t-.16f,.68f-t)));
+            if (motion==0 || motion==1) left.position.z=-reach;
+            if (motion==1) right.position.z=-reach; // simultaneous
+            if (motion==2) left.position.x=reach;   // inward hook
+            if (motion==3) right.position.x=-reach;
+            if (motion==4) left.position.z=3.8f*fmaxf(0,t-.16f); // moving away
+            if (motion==5) right.position.x=-.8f*fmaxf(0,t-.16f);
+            if (motion==6) { left.position.y=reach; left.position.z=-.32f*reach; }
+            if (motion==7) right.position.y=reach; // lift in place
+            XrPosef head=center;
+            if (motion==8) head.position.z=right.position.z=left.position.z=-reach;
+            if (motion==9) head.position.z=reach; // leaning back, hands still
+            if (motion==10) left.position.z=-reach; // open palm
+            if (motion==11) {
+                // Straight jab toward -X while looking down after a quarter turn.
+                head.orientation=(XrQuaternionf){-.5f,.5f,.5f,.5f};
+                left.position.x=-reach;
+            }
+            int press=swing_hands(&s,ITEM_FISTS,&left,&right,head,dt,SWING_READY,motion==10);
+            if (press && !down) {
+                ++events;
+                assert(t<.3f && s.strike.side==(motion==1 || motion==3));
+            }
+            down=press;
+        }
+        assert(events==(motion<4 || motion==6 || motion==11));
+    }
+    // Closing the grip at the start of a jab needs no extra quiet frame.
+    Swing jab={0};
+    XrPosef fist=center;
+    for (int i=0;i<3;i++)
+        assert(!swing_hands(&jab,ITEM_FISTS,&fist,NULL,center,dt,SWING_READY,1));
+    for (int i=0;i<hz/8 && !jab.pulse;++i) {
+        fist.position.z-=2.2f*dt;
+        swing_hands(&jab,ITEM_FISTS,&fist,NULL,center,dt,SWING_READY,0);
+    }
+    assert(jab.pulse>0 && !jab.strike.side);
+    // Loss of the striking hand cancels its queued hit, even if the
+    // other controller remains tracked the whole time.
+    Swing s={0};
+    XrPosef left=center;
+    for (int i=0;i<hz/4;i++) {
+        left.position.z=-fminf(.24f,fmaxf(0,2.5f*(i*dt-.12f)));
+        assert(!swing_hands(&s,ITEM_FISTS,&left,&center,center,dt,SWING_RECOVERY,0));
+    }
+    assert(s.pending>0);
+    assert(!swing_hands(&s,ITEM_FISTS,NULL,&center,center,dt,SWING_READY,0));
+    assert(!s.pending);
 }
 
 static void swing_series_tests(int hz, int kind) {
@@ -469,7 +532,7 @@ static void swing_series_tests(int hz, int kind) {
         int n=t<0 ? 0 : (int)(t/.78f);
         float u=t-n*.78f;
         float turn=fminf(1,fmaxf(0,u/.13f));
-        if (kind==ITEM_KNUCKLES)
+        if (punch_item(kind))
             p.position.z=-.18f*fmaxf(0,fminf(turn,(.42f-u)/.13f));
         else {
             float reach=fminf(1,fmaxf(0,u/.065f));
@@ -489,14 +552,14 @@ static void swing_series_tests(int hz, int kind) {
     assert(events==4 && !down);
 
     // Expire an early gesture. A hit reaction, tracking loss or a
-    // trigger press must also discard it even if the attack ends soon.
+    // map command must also discard it even if the attack ends soon.
     for (int mode=0;mode<4;mode++) {
         s=(Swing){0};
         p=center;
         int queued=0;
         for (int i=0;i<hz;i++) {
             float t=i*dt;
-            p.position.z=-fmaxf(0,fminf(.24f,(t-.15f)*(kind==ITEM_KNUCKLES ? 1.6f : 3.7f)));
+            p.position.z=-fmaxf(0,fminf(.24f,(t-.15f)*(punch_item(kind) ? 1.6f : 3.7f)));
             int cancel=t>=.30f && t<.35f;
             enum SwingPhase phase=t<(mode ? .35f : .60f) ? SWING_RECOVERY : SWING_READY;
             if (cancel && mode==1) phase=SWING_BLOCKED;
@@ -547,6 +610,16 @@ static void swing_travel_tests(int hz) {
         down=press;
     }
     assert(events==1);
+    // A lunge with the weapon fixed relative to the head must not
+    // start an attack, even at full swing speed.
+    s=(Swing){0};
+    for (int i=0;i<hz;++i) {
+        XrPosef view=center;
+        view.position.x=fminf(.32f,fmaxf(0,4.f*(i*dt-.15f)));
+        p=view;
+        p.position.z-=.4f;
+        assert(!swing_hands(&s,ITEM_BAT,NULL,&p,view,dt,SWING_READY,0));
+    }
     // A single continuous sweep cannot retrigger as the cooldown ends.
     s=(Swing){0};
     p=center;
@@ -598,7 +671,7 @@ static void incidental_motion_tests(int hz, int kind) {
                 p.position.x=motion==3 ? -fminf(.24f,.4f*t) : -fminf(.124f,5.f*t);
             }
             if (motion==5) p.position.x=.12f*fabsf(sinf(t*45.f));
-            if (motion==6) p.position.x=fminf(.24f,3.30f*t);
+            if (motion==6) p.position.x=fminf(.24f,2.45f*t);
             if (motion==7) p.position.x=fminf(.24f,1.45f*t+fminf(.055f,2.2f*fmaxf(0,t-.04f)));
             enum SwingPhase phase=busy && t<.17f ? SWING_RECOVERY : SWING_READY;
             assert(!swing_input(&s,kind,&p,center.orientation,dt,phase,0));
@@ -623,72 +696,80 @@ static void swing_threshold_test(int hz, float offset, float length, float durat
     assert(events==1);
 }
 
-static void trigger_punch_tests(void) {
-    // Face along world X. The windup lifts the controller before
-    // the original punch takes over on release.
-    const float view[16]={0,0,-1,0, 0,1,0,0, 1,0,0,0, 2,4,6,1};
-    const float hand[16]={1,0,0,0, 0,0,-1,0, 0,1,0,0, 2.38f,3.84f,5.81f,1};
-    float pose[16];
-    memcpy(pose,hand,sizeof pose);
-    punch_ready(pose,view,0);
-    assert(!memcmp(hand,pose,sizeof pose));
-    punch_ready(pose,view,1);
-    assert(pose[12]<hand[12] && pose[13]>hand[13]);
-    equal(dot3(pose,pose+4),0);
-    equal(dot3(pose,pose),1);
-    equal(dot3(pose+4,pose+4),1);
-}
-
-static void melee_pose_tests(int kind) {
-    const float actor[16]={0,0,-1,0, 0,1,0,0, 1,0,0,0, 2,4,6,1};
-    const float hand[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, 2.4f,5.5f,5.8f,1};
-    float pose[16], first[16], native[16];
-    memcpy(native,actor,sizeof native);
-    memcpy(pose,hand,sizeof pose);
-    melee_pose(pose,actor,native,kind,0);
-    assert(!memcmp(pose,hand,sizeof pose));
-    // Full weight preserves every rotation, even at a fixed wrist.
-    // Moving the wrist must transfer the complete displacement as well.
-    melee_pose(pose,actor,native,kind,1);
-    assert(!memcmp(pose,native,12*sizeof(float)));
-    assert(pose[12]>native[12]);
-    if (kind==ITEM_KNUCKLES) equal(pose[13],native[13]);
-    else assert(pose[13]>native[13]);
-    equal(pose[14],native[14]);
-    memcpy(first,pose,sizeof first);
-    native[12]+=.61f;
-    native[13]+=.41f;
-    native[14]-=.53f;
-    memcpy(pose,hand,sizeof pose);
-    melee_pose(pose,actor,native,kind,1);
-    for (int i=12;i<15;i++) equal(pose[i]-first[i],native[i]-actor[i]);
-
-    // Turning back to the controller through 180 degrees must neither
-    // collapse the bat nor change its length, whichever axis is largest.
-    for (int axis=0;axis<3;axis++) {
-        memcpy(native,hand,sizeof native);
-        for (int i=0;i<3;i++) if (i!=axis) native[5*i]=-1;
-        for (int step=0;step<=10;step++) {
-            memcpy(pose,hand,sizeof pose);
-            melee_pose(pose,actor,native,kind,step*.1f);
-            equal(pose[5*axis],1);
-            for (int i=0;i<3;i++) {
-                equal(dot3(pose+4*i,pose+4*i),1);
-                equal(dot3(pose+4*i,pose+4*((i+1)%3)),0);
+static void swing_power_tests(int hz) {
+    float dt=1.f/hz;
+    const int kinds[]={ITEM_BAT,ITEM_BLADE,ITEM_FISTS,ITEM_KNUCKLES};
+    for (unsigned k=0;k<4;k++) for (int queued=0;queued<2;queued++) {
+        int kind=kinds[k];
+        for (int n=0;n<3;n++) {
+            Swing s={0};
+            float speed=punch_item(kind) ? (float[]){1.4f,2.4f,4.f}[n] :
+                                          (float[]){2.7f,3.5f,5.f}[n];
+            // Walk forward during the test. Only the outward motion
+            // relative to the head should count, even after retracting.
+            for (int i=-5;i<.29f*hz;i++) {
+                float t=i*dt;
+                XrPosef head=center,p=center;
+                head.position.z=-t*.7f;
+                p.position.z=head.position.z-speed*fmaxf(0,fminf(t,.24f-t));
+                swing_hands(&s,kind,NULL,&p,head,dt,queued && t<.14f ? SWING_RECOVERY : SWING_READY,0);
             }
-            if (step==5) equal(pose[5*((axis+1)%3)],0);
-            if (step==10) assert(!memcmp(pose,native,12*sizeof(float)));
+            assert(s.strike.finished && fabsf(s.strike.speed-speed)<.001f);
+            float power=strike_power(kind,s.strike.speed);
+            if (!n) assert(power>=1 && power<1.05f);
+            if (n==1) assert(fabsf(power-1.5f)<.001f);
+            if (n==2) assert(power==2);
         }
     }
 }
 
+static void direct_strikes(int hz) {
+    const int kinds[]={ITEM_BAT,ITEM_BLADE,ITEM_FISTS,ITEM_KNUCKLES};
+    for (int k=0;k<4;++k) {
+        int kind=kinds[k], fist=punch_item(kind);
+        Swing s={.kind=kind,.direct=1};
+        int attacks=0;
+        // Repeat two gestures during a long animation recovery. Each
+        // starts as soon as the hand crosses the distance threshold.
+        for (int i=-6;i<hz;++i) {
+            float t=i/(float)hz;
+            int second=t>=.5f;
+            float u=t-.5f*second;
+            float travel=fmaxf(0,fminf(.32f,5.f*u));
+            XrPosef p=center;
+            if (fist) p.position.z=-fminf(travel,fmaxf(0,2.f*(.36f-u)));
+            else p.position.x=second ? .32f-travel : travel;
+            if (swing_hands(&s,kind,NULL,&p,center,1.f/hz,SWING_RECOVERY,0)) {
+                assert(attacks++==second && u<.09f);
+                if (!second && hz>=60) assert(strike_power(kind,s.strike.speed)==2);
+            }
+            assert(!s.pulse && !s.pending);
+        }
+        assert(attacks==2);
+    }
+}
+
 static void motion_tests(void) {
-    trigger_punch_tests();
+    // A single 8 m/s sample between rest frames cannot give a bat
+    // charged damage, even inside an already recognised strike.
+    Stroke spike={.count=6};
+    for (int i=0;i<6;i++) spike.steps[i].dt=.01f;
+    spike.steps[2].delta[0]=.08f;
+    assert(strike_power(ITEM_BAT,stroke_speed(&spike,6,0))==1);
+    // At 80 Hz a single 14 cm jump falls just below the tracking
+    // speed cutoff. Small movements on either side cannot make it a jab.
+    for (int i=0;i<2;++i) {
+        Swing jump={0};
+        float z[]={0,0,.013f,.153f,.166f};
+        for (int j=0;j<5;++j) {
+            XrPosef p=center;
+            p.position.z=-z[j];
+            assert(!swing_input(&jump,i ? ITEM_FISTS : ITEM_KNUCKLES,&p,center.orientation,
+                                .0125f,SWING_READY,0));
+        }
+    }
     // Vary where the gesture starts between two tracking samples.
     for (int i=0;i<10;i++) swing_combo_timing_test(i*.1f);
-    melee_pose_tests(ITEM_KNUCKLES);
-    melee_pose_tests(ITEM_BLADE);
-    melee_pose_tests(ITEM_BAT);
     assert(swing_phase(ACTION_THROW,0xa3,10)==SWING_BLOCKED);
     assert(swing_phase(ACTION_SWING,0xac,-1)==SWING_RECOVERY);
     assert(swing_phase(ACTION_SWING,0x67,-1)==SWING_BLOCKED);
@@ -701,21 +782,27 @@ static void motion_tests(void) {
     Swing stroke={0};
     for (int i=0;i<7;i++) {
         hand.position.x=travel[i];
-        assert(swing_input(&stroke,ITEM_BAT,&hand,center.orientation,1.f/72,SWING_READY,0)==(i==6));
+        assert(swing_input(&stroke,ITEM_BAT,&hand,center.orientation,1.f/72,SWING_READY,0)==(i>=5));
     }
     // Test the input edge, not the length of the emulated button press.
     const int rates[]={36,45,60,72,80,90,120};
     for (unsigned rate=0;rate<sizeof rates/sizeof rates[0];rate++) {
         int hz=rates[rate];
+        swing_power_tests(hz);
+        direct_strikes(hz);
         for (int i=0;i<10;i++) {
             swing_threshold_test(hz,i*.1f,.24f,.065f);
+            swing_threshold_test(hz,i*.1f,.24f,.075f);
             // At 36/45 Hz a 30 ms flick spans fewer than two full
             // samples and can't reliably be distinguished from a jump.
             if (hz>=60) swing_threshold_test(hz,i*.1f,.125f,.030f);
         }
         incidental_motion_tests(hz,ITEM_BAT);
         incidental_motion_tests(hz,ITEM_BLADE);
-        punch_tests(hz);
+        punch_tests(hz,ITEM_KNUCKLES);
+        punch_tests(hz,ITEM_FISTS);
+        bare_hand_tests(hz);
+        swing_series_tests(hz,ITEM_FISTS);
         swing_series_tests(hz,ITEM_KNUCKLES);
         swing_series_tests(hz,ITEM_BLADE);
         swing_series_tests(hz,ITEM_BAT);
@@ -732,16 +819,16 @@ static void motion_tests(void) {
             events+=press&&!down;
             down=press;
         }
-        assert(events==0 && !down && !s.physical); // Rotation in place.
+        assert(events==0 && !down && !s.strike.speed); // Rotation in place.
         for (int i=0;i<hz/10;i++) {
             p.position.x+=3.7f*dt;
             if (swing_input(&s,ITEM_BAT,&p,center.orientation,dt,0,0)) break;
         }
-        assert(s.physical);
-        assert(!swing_input(&s,ITEM_BAT,&p,center.orientation,.11f,1,0) && s.physical);
-        assert(!swing_input(&s,ITEM_BAT,NULL,center.orientation,dt,1,0) && s.physical);
-        assert(!swing_input(&s,ITEM_BAT,&p,center.orientation,dt,1,0) && s.physical);
-        assert(!swing_input(&s,ITEM_BAT,&p,center.orientation,dt,0,0) && !s.physical);
+        assert(s.strike.speed);
+        assert(!swing_input(&s,ITEM_BAT,&p,center.orientation,.11f,1,0) && !s.strike.speed);
+        assert(!swing_input(&s,ITEM_BAT,NULL,center.orientation,dt,1,0) && !s.strike.speed);
+        assert(!swing_input(&s,ITEM_BAT,&p,center.orientation,dt,1,0) && !s.strike.speed);
+        assert(!swing_input(&s,ITEM_BAT,&p,center.orientation,dt,0,0) && !s.strike.speed);
         for (int i=0;i<hz;i++) {
             p.position.x+=.25f*dt;
             assert(!swing_input(&s,ITEM_BAT,&p,center.orientation,dt,0,0));

@@ -11,6 +11,7 @@ typedef struct {
     int a_held, modifier, map_tap, map_open, direction, stick_held;
     Uint32 a_at, map_at;
     int click, switching, view_held;
+    unsigned held_triggers;
     Uint32 click_at, view_at;
     float steer, gas, brake, walk_x, walk_y;
     float jump_x, jump_y;
@@ -98,6 +99,13 @@ static inline void touch_modifier(TouchState *s, int *b, float *axis, Uint32 now
         s->map_at = now;
         s->map_tap = !s->stick_held;
     }
+    if (vrCharacter && s->mode == TOUCH_FOOT) {
+        // Finger tracking already sampled the two physical grips. Consume
+        // the logical inventory slot and require Map for crouch.
+        b[SDL_CONTROLLER_BUTTON_LEFTSHOULDER] = 0;
+        if (!modifier) b[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER] = 0;
+        else if (b[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER]) s->map_tap = 0;
+    }
     if (b[SDL_CONTROLLER_BUTTON_X] || (s->blocked & (1u << SDL_CONTROLLER_BUTTON_A))) s->map_tap = 0;
     if (!modifier && s->modifier && s->map_tap && now - s->map_at <= 450)
         s->map_open = !s->map_open;
@@ -128,6 +136,17 @@ static inline void touch_modifier(TouchState *s, int *b, float *axis, Uint32 now
     }
     if (s->direction) b[s->direction] = 1;
     if (modifier || s->stick_held) axis[SDL_CONTROLLER_AXIS_RIGHTX] = axis[SDL_CONTROLLER_AXIS_RIGHTY] = 0;
+}
+
+// Do not turn a closed fist into a shot when drawing a gun. Each logical
+// trigger has to return to neutral before its new binding can take over.
+static inline void touch_triggers(TouchState *s, float *axis, int melee) {
+    for (int i=0;i<2;++i) {
+        float *value=&axis[SDL_CONTROLLER_AXIS_TRIGGERLEFT+i];
+        if (*value<=.15f) s->held_triggers &= ~(1u<<i);
+        else if (melee) s->held_triggers |= 1u<<i;
+        if (melee || (s->held_triggers & (1u<<i))) *value=0;
+    }
 }
 
 /* Consume a horizontal flick once, including across extra simulation ticks.

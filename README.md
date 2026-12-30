@@ -13,14 +13,27 @@ work, including driving, shooting, melee combat and interacting with the world.
   aim by turning your head without changing Tommy’s direction of travel.
   The rifle scope uses the right controller in both views. Set the snap angle
   or choose smooth turning for both views under **Options → VR → Stick Turning**.
-- **In a car**, click the right stick to cycle between the cockpit and exterior
-  cameras. Changing the driving camera leaves your on-foot view unchanged.
-- **Melee combat** in first person follows your hand. Equip a baseball bat
-  and swing your right controller to strike. With brass knuckles equipped,
-  a quick forward punch also works.
-
-**First-person hands are currently visible only in the car**, on the
-steering wheel. On foot, you see only the weapon you’re holding.
+- **Tommy has a full body in first person.** Look down to see his torso, arms
+  and legs as he walks, runs, crouches or jumps. His upper body follows your
+  headset, his hands follow both controllers and his fingers respond to the
+  grips and triggers. Where available, Tommy wears the matching cutscene outfit.
+- **Hold weapons with both hands.** In first person, Tommy automatically
+  grabs the weapon when you bring your left hand into position. For a pistol
+  or revolver, place it beside your shooting hand. For a long gun, reach for
+  the fore-end. On a bat or crowbar, reach just above your right hand.
+  Move your left hand away to let go. Your right hand controls the aim or swing.
+- **Swing melee weapons to attack.** Swing your right controller to strike
+  with a bat, crowbar, knife or broken bottle. No trigger press is needed.
+  To punch, squeeze either grip and throw a jab, inward hook or uppercut. Use your
+  right fist for brass knuckles. In first person, you can still punch with
+  your free left hand while holding a weapon. Hits register on contact, once
+  per strike. Faster strikes deal up to the damage of a fully charged hit.
+  A short pulse in the striking hand confirms damage.
+- **In a car**, Tommy grips the steering wheel in the cockpit. Click the
+  right stick to switch between cockpit and exterior cameras. Changing the
+  driving camera leaves your on-foot view unchanged.
+- **Weapon selection** uses the right stick up or down. Hold **X** and
+  squeeze the **right grip** to crouch. The grips alone are free for your hands.
 
 Open **Options → Controls** to [remap Touch buttons](quest/README.md#remap-touch-buttons)
 separately on foot and in a car. See the [default controls](quest/README.md#default-controls)
@@ -60,11 +73,6 @@ game files.
 
 The [installation guide](quest/README.md#install-and-launch) also covers
 USB import and where to find your saves.
-
-## TODO
-
-- [ ] Show Tommy’s hand on foot in first person and let players throw a
-      bare-fisted punch by swinging the right controller.
 
 ## Credits and license
 

@@ -1,7 +1,7 @@
 // Render-only correction for the two Game 1.2 steering animations.
 #include <math.h>
 #include <string.h>
-#include "win32hle.h"
+#include "skin.h"
 #include "grip.h"
 
 typedef struct { float x,y,z; } Vec;
@@ -91,12 +91,9 @@ static int fit_arms(float arms[2][3][16], const float *base, const float *actor,
 
 static int find_arms(DriverGrip *grip, uint32_t skin) {
     uint32_t joints=MEM32(skin+0x220), count=MEM32(skin+0x21c);
-    if (!joints || count>64) return 0;
     for (unsigned i=0; i<count; ++i) {
         uint32_t j=MEM32(joints+4*i);
-        if (!j || MEM32(j+0x110)!=10 || MEM32(j+0x208)!=skin || !MEM32(j+0x100)) continue;
-        const char *name=hle_ptr(MEM32(j+0x100)), *dot=strrchr(name,'.');
-        if (dot) name=dot+1;
+        const char *name=joint_name(skin,j);
         if (name[0]!='l' && name[0]!='r') continue;
         uint32_t *arm=grip->joint[name[0]=='r'];
         if (!strcmp(name+1,"_arm")) arm[0]=j;
@@ -125,26 +122,11 @@ void driver_grip(DriverGrip *grip, uint32_t player, const float actor[16],
     // a weapon uses state 2 and a separate animation.
     unsigned pose=MEM32(player+0x70)&0x1ff;
     if (MEM32(player+0xac) || MEM32(player+0x5e4)!=1 || (pose!=0xf9 && pose!=0xfa)) return;
-    uint32_t skin=MEM32(player+0xab4);
-    if (!skin || MEM32(skin+0x110)!=1 || !(MEM32(skin+0xac)&0x20)) return;
-    uint32_t type=MEM32(skin+0x1d4);
-    if ((type!=0x524d4d53 && type!=0x4d474e53) || !find_arms(grip,skin)) return;
-
-    // Resolve all six cached joint matrices before overriding any parent.
-    // The skinning loop at 0x100553ac uses the same cache and valid bit.
-    uint32_t saved=g_ecx;
-    for (int i=0; i<2; ++i) {
-        for (int j=0; j<3; ++j) {
-            uint32_t joint=grip->joint[i][j];
-            if (!(MEM32(joint+0x204)&0x10)) {
-                g_ecx=joint;
-                hle_call_guest(0x10056ba0,0,NULL);
-                g_ecx=saved;
-                if (!(MEM32(joint+0x204)&0x10)) return;
-            }
-            memcpy(grip->saved[i][j],hle_ptr(joint+0x1c4),sizeof grip->saved[i][j]);
-        }
-    }
+    uint32_t skin=player_skin(player);
+    if (!skin || !(MEM32(skin+0xac)&0x20) || !find_arms(grip,skin)) return;
+    for (int i=0; i<2; ++i)
+        for (int j=0; j<3; ++j)
+            if (!read_joint(grip->joint[i][j],grip->saved[i][j])) return;
     float arms[2][3][16];
     memcpy(arms,grip->saved,sizeof arms);
     if (!fit_arms(arms,hle_ptr(skin+0x10),actor,wheel,rim,pose==0xfa)) return;

@@ -111,6 +111,11 @@ typedef struct {
     float phase;
 } CrouchView;
 
+static inline float crouch_amount(const CrouchView *view) {
+    float t = view->phase;
+    return t*t*(3.f - 2.f*t);
+}
+
 static inline float walking_height(CrouchView *view, uint32_t model, uint32_t now, int crouched) {
     uint32_t elapsed = now - view->last;
     if (view->model != model) view->phase = crouched ? 1.f : 0.f;
@@ -120,8 +125,7 @@ static inline float walking_height(CrouchView *view, uint32_t model, uint32_t no
     }
     view->model = model;
     view->last = now;
-    float t = view->phase;
-    return 1.68f - .65f*t*t*(3.f - 2.f*t);
+    return 1.68f - .65f*crouch_amount(view);
 }
 
 // The stock gunner camera (0x5f1178) is already at eye height in the
@@ -211,17 +215,26 @@ static inline void walk_velocity(float v[3], const float forward[3], float x, fl
     v[2] = speed * (-x*forward[0] - y*forward[2]);
 }
 
+// The pivot offset and muzzle distance are properties of the model.
+// Neither depends on the current Touch pose.
+static inline float grip_offset(float *x,float *y,const float item[16],const float end[16]) {
+    float d[3];
+    for (int j=0; j<3; ++j) d[j] = end[12+j]-item[12+j];
+    *x=-dot3(d,item);
+    *y=-dot3(d,item+4);
+    return dot3(d,item+8);
+}
+
 // Keep the model's native length. Place its sight line along the Touch
 // aim ray, compensating for the grip pivot below and to the side of it.
 static inline float held_pose(float out[16], const float pointer[16],
                               const float item[16], const float end[16]) {
-    float d[3];
-    for (int j=0; j<3; ++j) d[j] = end[12+j]-item[12+j];
-    float x = dot3(d,item), y = dot3(d,item+4);
+    float x,y;
+    float barrel=grip_offset(&x,&y,item,end);
     memcpy(out, pointer, sizeof(float)*16);
     for (int j=0; j<3; ++j)
-        out[12+j] -= x*pointer[j] + y*pointer[4+j];
-    return dot3(d,item+8);
+        out[12+j] += x*pointer[j] + y*pointer[4+j];
+    return barrel;
 }
 
 // Use the character heading instead of the orbit camera's delayed yaw.

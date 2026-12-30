@@ -25,6 +25,7 @@
 #include "familia.h"
 #ifdef FAMILIA_QUEST
 #include "quest.h"
+#include "costume.h"
 #include "dashboard.h"
 #endif
 
@@ -908,6 +909,41 @@ static long shared_vertices(fam_buffer *vb, uint32_t stride, uint32_t first,
 }
 #endif
 
+static void draw_indexed_data(prog *p, GLenum m, uint32_t fvf, uint32_t stride, uint32_t minI,
+                              uint32_t numV, const uint8_t *vsrc, GLenum it, const void *isrc, uint32_t n) {
+    if (fam_stream_on()) fam_stream_need(numV * (stride ? stride : 64) + n * (it == GL_UNSIGNED_INT ? 4 : 2) + 2 * stride);
+    long bv = numV ? stream_vertices(p, fvf, stride, vsrc, minI, numV) : -1;
+    if (bv < 0 && !numV) { fam_bind_array(0); bind_attribs(p, fvf, stride, vsrc); }
+    long ioff = bv >= 0 ? fam_stream_put(isrc, n * (it == GL_UNSIGNED_INT ? 4 : 2), 4) : -1;
+    if (bv >= 0 && ioff >= 0) {
+        fam_bind_element(fam_stream_buffer());
+        fam_glDrawRangeElementsBaseVertex(m, minI, minI + numV - 1, (GLsizei)n, it, (const uint8_t *)0 + ioff, (GLint)(bv - (long)minI));
+    } else {
+        if (bv >= 0) { fam_bind_array(0); bind_attribs(p, fvf, stride, vsrc); }
+        fam_bind_element(0);
+        glDrawElements(m, (GLsizei)n, it, isrc);
+    }
+}
+
+#ifdef FAMILIA_QUEST
+static void draw_costume(prog *p, CostumeDraw *draw, BodySurface *surface) {
+    if (draw->submitted) return;
+    draw->submitted = 1;
+    const Costume *model = draw->model;
+    for (unsigned i = 0; i < model->groups; ++i) {
+        const CostumeGroup *g = model->group + i;
+        if (!body_surface(surface, &draw->cut, draw->vertices, sizeof(CostumeLit), model->count,
+                          model->index + g->first, g->count) || !surface->count) continue;
+        fam_texture paint = {.gl = draw->texture[g->material]};
+        fam_texture_bind(&paint, 0);
+        draw_indexed_data(p, GL_TRIANGLES, D3DFVF_XYZ|D3DFVF_DIFFUSE|D3DFVF_TEX1, sizeof(CostumeLit),
+                          0, surface->used, surface->vertex, GL_UNSIGNED_SHORT, surface->index, surface->count);
+        g_draw_stats.prims += surface->count/3;
+    }
+    fam_texture_bind(fam_texture_of(g_dev.tex[0]), 0);
+}
+#endif
+
 static void d_DrawIndexedPrimitive(void) {           /* (this, type, minIndex, numVertices, startIndex, primCount) */
     uint32_t n; GLenum m = prim(A32(1), A32(5), &n);
     fam_buffer *vb = fam_buffer_of(g_dev.stream_vb), *ib = fam_buffer_of(g_dev.ib);
@@ -918,6 +954,34 @@ static void d_DrawIndexedPrimitive(void) {           /* (this, type, minIndex, n
         uint32_t fvf = fam_vs_fvf(g_dev.fvf), gl = fam_buffer_gl(vb, GL_ARRAY_BUFFER);
         uint32_t minI = A32(2), numV = A32(3);
 #ifdef FAMILIA_QUEST
+        if (quest_body_visual() && !i32 && !minI && m == GL_TRIANGLES &&
+            (fvf == (D3DFVF_XYZ|D3DFVF_DIFFUSE|D3DFVF_TEX1) ||
+             fvf == (D3DFVF_XYZ|D3DFVF_DIFFUSE|D3DFVF_TEX2)) &&
+            (g_dev.stream_stride == 24 || g_dev.stream_stride == 32) &&
+            (uint64_t)A32(4)+n <= ib->size/2 &&
+            (uint64_t)g_dev.base_vertex+numV <= vb->size/g_dev.stream_stride) {
+            BodyCut cut;
+            if (quest_body_cut(&cut, g_dev.stream_vb, g_dev.base_vertex, numV)) {
+                static BodySurface surface;
+                const uint8_t *vertices = hle_ptr(vb->mem);
+                const uint16_t *indices = hle_ptr(ib->mem);
+                vertices += g_dev.base_vertex*g_dev.stream_stride;
+                CostumeDraw *draw = quest_costume(&cut, p->key.nstages == 1 && g_dev.tex[0] ? vertices : NULL,
+                                                  numV, g_dev.stream_stride);
+                if (draw) {
+                    draw_costume(p, draw, &surface);
+                    RET(D3D_OK, 6);
+                }
+                if (body_surface(&surface, &cut, vertices,
+                                 g_dev.stream_stride, numV, indices + A32(4), n)) {
+                    if (surface.count)
+                        draw_indexed_data(p, m, fvf, g_dev.stream_stride, 0, surface.used, surface.vertex,
+                                          it, surface.index, surface.count);
+                    g_draw_stats.prims += surface.count/3;
+                    RET(D3D_OK, 6);
+                }
+            }
+        }
         /* SWHEEL shares a vertex buffer with the steering column. Only
          * replace its alpha-tested, two-sided steering wheel face. */
         if (m == GL_TRIANGLES && (n == 12 || n == 6) && !i32 && p->key.alpha_test &&
@@ -1044,20 +1108,8 @@ static void d_DrawIndexedPrimitiveUP(void) {  /* (this, type, minIndex, numVerts
         int i32 = A32(6) == D3DFMT_INDEX32;
         GLenum it = i32 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
         uint32_t minI = A32(2), numV = A32(3);
-        const uint8_t *vsrc = (const uint8_t *)hle_ptr(A32(7));
-        if (fam_stream_on()) fam_stream_need(numV * (A32(8) ? A32(8) : 64) + n * (i32 ? 4 : 2) + 2 * A32(8));
-        long bv = numV ? stream_vertices(p, fam_vs_fvf(g_dev.fvf), A32(8), vsrc, minI, numV) : -1;
-        if (bv < 0 && !numV) { fam_bind_array(0); bind_attribs(p, fam_vs_fvf(g_dev.fvf), A32(8), vsrc); }
-        const uint8_t *isrc = (const uint8_t *)hle_ptr(A32(5));
-        long ioff = bv >= 0 ? fam_stream_put(isrc, n * (i32 ? 4 : 2), 4) : -1;
-        if (bv >= 0 && ioff >= 0) {
-            fam_bind_element(fam_stream_buffer());
-            fam_glDrawRangeElementsBaseVertex(m, minI, minI + numV - 1, (GLsizei)n, it, (const uint8_t *)0 + ioff, (GLint)(bv - (long)minI));
-        } else {
-            if (bv >= 0) { fam_bind_array(0); bind_attribs(p, fam_vs_fvf(g_dev.fvf), A32(8), vsrc); }
-            fam_bind_element(0);
-            glDrawElements(m, (GLsizei)n, it, isrc);
-        }
+        draw_indexed_data(p, m, fam_vs_fvf(g_dev.fvf), A32(8), minI, numV, hle_ptr(A32(7)),
+                          it, hle_ptr(A32(5)), n);
         g_draw_stats.prims += A32(4);
     }
     g_dev.stream_vb = 0; g_dev.ib = 0;

@@ -155,10 +155,10 @@ static void filter_bar_stools(uint32_t sector) {
     }
 }
 
-/* Submit the controller model once, independently of the hidden character
- * and its animated arm bounds. Keep lighting, depth tests and per-eye
+/* Submit the posed skin and the controller model once, independently of
+ * the hidden actor's animated bounds. Keep lighting, depth tests and per-eye
  * clipping in the normal scene pass. Several sectors can share a frame. */
-static void submit_held(uint32_t frm) {
+static void submit_held(uint32_t frm, int children) {
     if (!(MEM32(frm + FRM_FLAGS) & FF_ON) || MEM32(frm + FRM_RENDERN) == MEM32(G_RENDERNUM)) return;
     MEM32(frm + FRM_FLAGS) = (MEM32(frm + FRM_FLAGS) & ~FF_IN_VIEW) | FF_CLIP;
     if (MEM32(frm + FRM_TYPE) == 1) {
@@ -166,8 +166,9 @@ static void submit_held(uint32_t frm) {
         sort_visual(frm, (float)plane_dist(0, F(frm + 0xF0), F(frm + 0xF4), F(frm + 0xF8)));
     }
     submit_frame(frm);
+    if (!children) return; // The skin's children include the original gun and other attachments.
     for (uint32_t child = MEM32(frm + FRM_CHILD); child; child = MEM32(child + FRM_NEXT))
-        submit_held(child);
+        submit_held(child, 1);
 }
 #endif
 
@@ -247,8 +248,9 @@ static void enum_first(uint32_t root) {
 #ifdef FAMILIA_QUEST
         if (!MEM32(G_PORTAL) && root == MEM32(G_SECTOR)) {
             filter_bar_stools(root);
-            uint32_t item = quest_held_model();
-            if (item) submit_held(item);
+            uint32_t body = quest_body_visual(), item = quest_held_model();
+            if (body) submit_held(body, 0);
+            if (item) submit_held(item, 1);
         }
 #endif
         uint32_t c = MEM32(root + FRM_CHILD);

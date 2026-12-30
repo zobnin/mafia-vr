@@ -130,7 +130,9 @@ press and release A, then press the Touch button, grip, trigger or stick
 click you want to use. The two actions swap buttons. Press the left Menu
 button to cancel while waiting for input.
 
-The map button also controls the right-stick shortcuts. On foot in VR, the
+The map button also controls the right-stick shortcuts and modifies the
+crouch button in VR. Finger movement always follows the physical grips
+and triggers, even after swapping the buttons. On foot in VR, the
 view button switches cameras on a tap and shows objectives on a hold.
 On the virtual screen, press it once for objectives. The on-foot hints
 show the weapon controls for the current screen mode. Assigning
@@ -152,18 +154,23 @@ bindings intact and uses its own Touch layout.
 | Right stick left / right | Snap or smooth turn in both views (default 45°) | No camera movement |
 | Right stick up / down | Next / previous weapon, zoom in / out while scoped | Unassigned |
 | Headset | Look around, aim guns in third person | Look around |
-| Right Touch pose | Aim in first person or through the scope, swing or punch in first person | Unused |
-| Right / left trigger | Fire / toggle rifle scope | Accelerate / brake or reverse |
+| Right Touch pose | Aim in first person or through the scope, swing or punch in VR | Unused |
+| Left Touch pose | Punch with a free hand or reach for a firearm, bat or crowbar to support it automatically | Unused |
+| Right / left trigger | Fire or throw / toggle rifle scope | Accelerate / brake or reverse |
 | B | Reload | Toggle speed limiter |
 | A | Climb an obstacle or jump | Handbrake |
 | X | Tap to open / close map | Tap to open / close map |
 | Y | Interact, enter car | Stop engine, then exit |
-| Left / right grip | Inventory / crouch | Look left / right, hold both to look back |
+| Left / right grip | Close the corresponding hand | Look left / right, hold both to look back |
+| Hold X + right grip | Crouch | Unassigned |
 | Click left stick | Toggle run | Horn |
 | Click right stick | Switch between first and third person | Cycle camera |
 | Press and hold right stick (R3) | Objectives | Same as a click |
 | Hold X, move right stick left / right | Unassigned | Shift down / up |
 | Hold X, move right stick up / down | Holster / drop | Down toggles manual gears |
+
+On the flat screen the left grip still opens the inventory, the right
+grip crouches and the right trigger attacks.
 
 Both Touch controllers vibrate when Mafia sends force feedback for weapon
 recoil, hits and vehicle impacts. When effects overlap, the stronger one
@@ -339,12 +346,48 @@ the bottom. They fade over 0.8 seconds. An unknown source produces a
 ring. First person hides Tommy's blood spray and screen splatter.
 Other characters and the third-person view retain their usual effects.
 Crouching lowers the viewpoint from 1.68 m to 1.03 m over 240 ms.
-The view stays at a fixed distance ahead of Tommy and ignores body sway
-while walking, crouching and handling weapons. Jumping and landing
-keep throwables and melee weapons at the controller. The renderer hides the
-entire player model and draws the held item separately at the right
-controller pose, using the scene's depth and lighting. The external
-camera's character fade does not affect the held item in first person.
+In first person on foot, Tommy's torso follows headset motion and both
+hands follow Touch. Turning your wrist rotates the hand fully. The sleeve
+turns gradually from the elbow to the cuff, keeping the elbow crease in place.
+Tommy grabs the weapon automatically when your left hand is in position.
+For a pistol or revolver, bring your left controller beside the right one.
+Tommy cups his shooting hand below the trigger guard. For a long gun,
+reach for the fore-end. On a bat or crowbar, reach for the handle just
+above your right hand. Move your left hand away to let go. The right
+controller sets the aim and drives the swing.
+Losing tracking on either side releases the two-handed hold.
+
+The suit, suit with hat, overcoat, taxi uniform and work clothes use the
+more detailed cutscene models from the installed game. Each hand blends
+four poses. Squeezing the grip curls the fingers and the trigger moves
+the index finger. Holding an item closes the right hand around its
+handle. With brass knuckles, the right hand closes fully into a fist.
+Squeeze a grip fully to tuck the index finger into the fist. Special
+outfits and missing model or texture files keep the original VR mesh.
+
+Looking down bends the upper back while the hips stay over the feet.
+For the first-person view, the renderer builds a separate surface from
+the selected mesh. It removes the head, hat and neck, follows the
+outfit's neckline to close the collar with a recessed lining, and adjusts
+the front of the jacket for clearance around the eyes. The game files
+and the meshes used by third-person and scripted views stay intact.
+
+The renderer solves the elbows and knees with two-bone inverse kinematics.
+Actual travel sets the pace. When Tommy runs, he leans forward, pushes
+off his toes and lifts both feet clear of the ground between strides.
+He takes longer steps as he speeds up. Click the left stick to toggle
+running. His hands still follow the controllers.
+
+Tommy lifts a knee to clear ledges, bends both knees during a jump
+and absorbs the landing at the hips. Both feet use the
+player's ground height, so they can float or clip on individual stairs.
+You can play seated or standing. Lowering the headset moves your view
+without bending Tommy's knees. Use **Crouch** (X + right grip by default)
+to lower both Tommy's body and his collision height.
+Body sway leaves the camera and shot direction unchanged. The renderer
+submits the skin and weapon separately with scene lighting and depth,
+then restores the original pose. The scope, box carrying,
+vehicles, trains and scripted camera views keep their own rendering.
 
 In third person, turn your head to aim a gun. The crosshair stays 10 m
 straight ahead of the headset. You can look up at a window or shoot to
@@ -390,34 +433,64 @@ The takeoff timer keeps at least 15 seconds in reserve until you board,
 so a delay on foot won't leave Paulie chasing an empty runway. The
 plane still takes off when Paulie's car gets close.
 
-In first person with brass knuckles equipped, a short, quick forward
-motion of the right controller triggers one punch. Turning your wrist or
-bringing your hand back does not trigger another punch. Alternatively,
-press the right trigger to raise the knuckles and release it to punch.
-Each punch uses the game's original animation for that step in the combo
-and returns to the controller's current position.
-When you punch by moving your hand, they follow the controller directly.
+In VR, squeeze either grip to make a fist, then punch forward, hook inward
+or throw an uppercut up and forward. Keep the grip squeezed through the
+stroke. Moving an open hand, turning your wrist, leaning or pulling back
+after a jab won't punch. Both hands share the game's combo timing, so
+punching with both at once counts as one attack. The triggers alone
+cannot start a melee attack. If you draw a gun with the trigger held,
+release it before firing.
 
-In first person, swing the right controller to attack with a bat, crowbar,
-knife, broken bottle or another item in those melee classes. The item
-follows the controller directly. A swing needs at least 12.5 cm of hand
-travel within 85 ms. The game checks for a speed of at least 3.34 m/s
-along the swing, allowing for partial frames at the start and end.
-Rotating the wrist in place or moving the hand slowly does not trigger
-an attack. For both punches and swings, you
-can start the next gesture as the previous attack ends. The game keeps
-one follow-up for up to 200 ms.
+With brass knuckles, punch forward with the right hand. In first person
+you can also punch with your free left hand while holding a weapon in
+your right. The left hand deals bare-fist damage. If your left hand is
+supporting the weapon, pull it away before starting a punch.
 
-Tap the right trigger to play the equipped item's original melee animation,
-including while walking. With a bat you can also hold and release the trigger
-for a full windup. The renderer shifts the arc to keep the grip in view
-and blends back to the controller at the end of the swing.
-The game still determines contact, timing and reach.
+In first person, the first player tick that recognises a strike checks the outward path
+already travelled, including the curve of a hook. Each subsequent tick
+checks only new travel. Contact runs Mafia's normal target, collision
+and damage checks immediately. A single strike can hit once. A block
+or an impact against scenery also ends the strike.
 
-For a Molotov cocktail, hold the right
-trigger for more than 0.4 seconds and release. A shorter press cancels
-the windup. Only the bottle is visible during this animation. The game
-controls the release and flight.
+Swing the right controller to use a bat, crowbar, knife or broken bottle.
+Equipped melee weapons need no grip press. A standard swing needs at least
+12.5 cm of hand travel within 85 ms. Aim for at least 2.5 m/s on a
+sustained swing or 3.34 m/s on a short flick.
+
+In first person, the baseball bat also responds to a shorter swing with
+a quick turn of the wrist. Within 85 ms, move the hand at least 6 cm at
+1.15 m/s or faster and the tip at least 18 cm at 3.34 m/s or faster.
+Turning the wrist in place cannot start a strike. The game checks ten
+points along the bat and follows the tip through the end of its outward
+arc, even as the handle starts to come back. Hand speed still sets damage.
+
+In first person, you can pull a melee weapon back or raise it overhead
+and swing straight into a strike. An empty windup neither advances the
+combo nor delays the strike. If you hit something on the way back, the
+usual recovery time applies, including when an opponent blocks the blow.
+The minimum interval between attacks is 220 ms with fists or brass knuckles
+and 320 ms with a melee weapon. The fourth attack in a chain is a finisher.
+A gap of 1.2 seconds resets the chain. Third person uses the original
+character animation, collision path and damage. Only this view queues
+a follow-up gesture for up to 200 ms while waiting for the animation.
+
+In first person, the fastest part of the outward movement up to contact
+sets the damage bonus. Speed is averaged over up to 55 ms of movement,
+excluding movement shared with the headset.
+For bats and blades, ordinary damage rises smoothly from 1× at 2.5 m/s
+to 1.5× at 3.5 m/s and 2× at 4.5 m/s. Fists and brass knuckles use
+the same curve from 1.15 to 3.65 m/s. The bonus stops at the game's
+charged damage and does not stack with an already charged hit or combo
+finisher. A hit that costs the opponent health gives the striking hand
+a short pulse. Faster hits give a stronger pulse.
+
+In first person, a wall between you and the hand or between the grip
+and a weapon's contact point blocks that strike there. After a miss,
+only the new part of the swing can hit a target.
+
+Grenades and Molotov cocktails still use the right trigger. For a Molotov
+cocktail, hold it for more than 0.4 seconds and release. A shorter press cancels
+the windup. The game controls the release and flight.
 
 In first person, point the right Touch controller to aim independently of
 your gaze. Both eyes see the crosshair 10 m from the controller along
@@ -536,6 +609,9 @@ build/quest/check-wheel
 cc -std=c11 -O2 -fno-strict-aliasing -Ithird_party/pcrecomp/recomp32 -Ithird_party/pcrecomp/win32hle \
     quest/checks/grip.c quest/native/grip.c -lm -o build/quest/check-grip
 build/quest/check-grip
+cc -std=c11 -O2 -fno-strict-aliasing -Ithird_party/pcrecomp/recomp32 -Ithird_party/pcrecomp/win32hle \
+    quest/checks/body.c quest/native/body.c quest/native/body_mesh.c quest/native/costume.c -lm -o build/quest/check-body
+build/quest/check-body
 cc -std=c11 quest/checks/display.c -lm -o build/quest/check-display
 build/quest/check-display
 cc -std=c11 -O2 -fno-strict-aliasing -Ithird_party/pcrecomp/recomp32 -Ithird_party/pcrecomp/win32hle \
@@ -649,15 +725,37 @@ The `[touch]` lines in the log show active gamepad action indices in hex.
 Use `axes X GAS BRAKE` in a car or `axes X Y 0` on foot to hold normalized
 inputs for 72 frames. `snap` holds the right stick left for 60 frames,
 and `look` flicks it right. After `level`, `hand YAW PITCH` sets the
-controller angles in degrees relative to the tracking origin. After
-`hand 0 0`, use `punch` to simulate a forward reach and return or `swing`
+controller angles in degrees relative to the tracking origin. Use
+`offhand X Y Z [ROLL]` for a left palm in metres right, up and forward from the
+level walking camera. To check the sleeve at `tilt 60`, vary the final angle
+in `offhand -.20 -.39 .44 90` from -90 to 90 degrees. The hand should turn
+without pinching or twisting the cloth at the elbow.
+With the Thompson, try `hand -22 -20` and `offhand .07 -.28 .56`.
+For a pistol, try `hand 0 0` and `offhand .09 -.19 .40`.
+In both cases the hand should attach without pressing any buttons and stay
+in place as you squeeze and release the left grip. Try `offhand -.22 -.27 .34`
+to check that the hand lets go even with the grip squeezed.
+`offhand` alone restores live left tracking. Check both eyes at `tilt 83`
+during a walk, a jump and a crouch. With `level` active, use `lean 0 -.45 0`
+to simulate sitting down. In the `[body]` lines the eye height should drop
+while the hips stay at standing height until you send `duck`. Restore the
+head offset with `lean 0 0 0`. Check the collar at `tilt 90` and again with
+`lean 0 -.08 0`. Reset both offsets, switch to third person with `r3` and
+check that the original head is visible. Switch back before testing hands.
+After `hand 0 0`, use `punch` to simulate a closed-fist jab and return or `swing`
 to rotate the wrist in place. With a bat or knife, `series` simulates
 four 24 cm sweeps lasting 65 ms each, 780 ms apart. Use `series CM MS`
 to vary hand travel independently of the 38-degree wrist rotation.
-`series 12 30`, `series 24 75` and `swing` should all leave the trigger up.
-Check the `[touch] swing` lines and the
-corresponding trigger presses and releases. With brass knuckles equipped,
-only `punch` should produce a `[touch] punch` line and a trigger press. The `[fps]` lines
+`series 24 75` should register a swing. `series 12 30`, `series 24 110`
+and `swing` should produce no `[touch] swing` lines. In first person
+the trigger stays up even for a recognised strike. In third person
+each attack should produce one press and release. Holster with `x+up`. Check
+that `tap` and `rt` leave the hands in place without attacking, and `punch`
+produces one `[touch] punch right` with no second swing on return.
+Look for `[touch] contact` when an opponent takes damage. The line
+reports controller speed in m/s, the VR multiplier and health lost.
+With brass knuckles equipped, only `punch` should produce a
+`[touch] punch` line. The `[fps]` lines
 show the equipped item class and the game's action. `lost`
 simulates controller loss. `track` restores live head and hand tracking.
 The `[axes]` entries record game input values. The `[snap]` and `[smooth]`

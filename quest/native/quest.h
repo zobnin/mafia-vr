@@ -10,6 +10,7 @@ void quest_present(int movie);
 void quest_movie_target(void);
 int quest_stereo(void);
 const float *quest_sprite_camera(void);
+unsigned quest_read_asset(void *buf, unsigned limit, const char *name);
 unsigned quest_program(const char *vs, const char *fs, const char *name);
 int quest_view_matrices(float m[2][16], const float *projection, int inset);
 int quest_view_uniforms(int matrix, int mode, const float *projection, int inset);
@@ -71,5 +72,6 @@ int quest_draw_wheel(const void *vertices, unsigned stride, unsigned count,
                      const void *indices, unsigned n, const float worldView[16],
                      const float view[16], const float projection[16], unsigned program, int cull);
 uint32_t quest_held_model(void);
+uint32_t quest_body_visual(void);
 typedef struct { float steer, gas, brake, x, y; } QuestAxes;
 QuestAxes quest_axes(void);

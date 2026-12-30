@@ -315,7 +315,7 @@ void layout_labels(void) {
             {"Pause","Left Menu button"}, {"Skip cutscene","A"},
             {"VR / Flat screen","Click both sticks"},
             {"Aim on foot (1st / 3rd)","Right hand / Head"},
-            {"Melee in first person","Swing right controller"}
+            {"VR melee","Grip + punch / swing R"}
         };
         for (int i=0; i<TK_COUNT; ++i) {
             strcpy(labels->actions[i],guide[i][0]);
@@ -340,6 +340,9 @@ void layout_labels(void) {
             snprintf(text[2],80,"%s + left / right to switch weapons.",map);
             strcpy(text[4],"Click both sticks to return to VR.");
         } else {
+            strcpy(labels->actions[TK_LG],"Unassigned");
+            snprintf(labels->actions[TK_RG],sizeof labels->actions[TK_RG],"Crouch (+ %s)",map);
+            strcpy(labels->actions[TK_RT],"Fire / Throw");
             strcpy(text[1],"Left stick to move. Right stick to turn.");
             strcpy(text[2],"Right stick up / down: weapons or scope zoom.");
             strcpy(text[4],"Hold the view button for objectives.");

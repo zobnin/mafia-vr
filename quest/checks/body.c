@@ -126,7 +126,7 @@ static void wrist_roll(void) {
         if (mode>=4) {
             // At half weight the supporting hand used to turn over
             // as either controller rolled.
-            BodySupport handle=body_support(BODY_HELD,input.barrel);
+            BodySupport handle=body_support(BODY_HELD,input.barrel,input.item);
             BodyPoint grip=support_center(handle,input.barrel);
             left[12]=right[12]+grip.x-(handle.full+handle.radius)*.5f;
             left[13]+=grip.y;
@@ -314,20 +314,34 @@ static void hands(void) {
 }
 
 static void two_handed(void) {
-    const float barrels[]={0,.517f,.819f,.1486f,.1876f,.1881f,.2759f};
-    for (int i=0;i<7;++i) {
+    const BodyPoint cup={-.032f,-.045f,.026f};
+    const struct { uint16_t item; float barrel; BodyPoint palm, support; float curl; } weapons[]={
+        {4,0,{0,0,0},{-.02748f,.10090f,.03121f},.84f}, // Bat
+        {GRIP_THOMPSON,.517f,{.015f,-.007f,-.008f},{-.01997f,-.02205f,.26836f},.74f},
+        {GRIP_MOSIN,.819f,{.016f,-.013f,-.051f},{-.021f,.002f,.310f},.49f},
+        {GRIP_DETECTIVE,.1486f,{.013f,-.010f,-.005f},cup,.76f},
+        {GRIP_1911,.1876f,{.014f,0,-.010f},cup,.76f},
+        {GRIP_SW10,.1881f,{.015f,.004f,-.005f},cup,.76f},
+        {GRIP_MAGNUM,.2759f,{.020f,-.003f,-.012f},cup,.76f}
+    };
+    for (unsigned i=0;i<sizeof weapons/sizeof *weapons;++i) {
         fixture();
-        input.holding=i==0 ? BODY_BAT : BODY_HELD;
-        input.barrel=barrels[i];
-        float target[16];
+        input.holding=weapons[i].barrel ? BODY_HELD : BODY_BAT;
+        input.item=weapons[i].item;
+        input.barrel=weapons[i].barrel;
+        int pistol=handgun_barrel(input.barrel);
+        float target[16],palm[16];
+        memcpy(palm,right,sizeof palm);
+        palm[12]+=weapons[i].palm.x;
+        palm[13]+=weapons[i].palm.y;
+        palm[14]+=weapons[i].palm.z;
         memcpy(target,right,sizeof target);
-        int poseIndex=i<3 ? i : 3;
-        target[12]+=(float[]){-.02748f,-.01997f,0,-.032f}[poseIndex];
-        target[13]+=(float[]){.10090f,-.02205f,.018f,-.045f}[poseIndex];
-        target[14]+=(float[]){.03121f,.26836f,.819f*.38f,.026f}[poseIndex];
+        target[12]+=weapons[i].support.x;
+        target[13]+=weapons[i].support.y;
+        target[14]+=weapons[i].support.z;
         memcpy(left,target,sizeof left);
         left[12]-=.06f;
-        if (i>=3) left[13]=right[13]+.07f; // Touch controllers side by side.
+        if (pistol) left[13]=right[13]+.07f; // Touch controllers side by side.
         for (int j=0;j<8;++j) {
             // Approach with an open hand, squeeze and release in place,
             // lose each controller, pull away with grip held, return open.
@@ -338,16 +352,15 @@ static void two_handed(void) {
             if (j==6) left[12]-=.25f;
             if (j==7) left[12]+=.25f;
             draw(60);
-            check_palm(R_HAND,right);
+            check_palm(R_HAND,palm);
             if (j!=3 && j!=4 && j!=6) {
                 check_palm(L_HAND,target);
-                float curl=(float[]){.84f,.74f,.84f,.76f}[poseIndex];
+                float curl=weapons[i].curl;
                 assert(motion.fingers[0].grip==curl && motion.fingers[0].trigger==curl);
-                if (i>=3) {
-                    assert(fabsf(motion.fingers[1].trigger-(j==5 ? .92f : .48f))<.001f);
-                    assert(world(L_HAND,1)<world(R_HAND,1));
-                }
-                if (i==1) {
+                if (input.item==GRIP_THOMPSON || pistol)
+                    assert(fabsf(motion.fingers[1].trigger-(j==5 ? .73f : .53f))<.001f);
+                if (pistol) assert(world(L_HAND,1)<world(R_HAND,1));
+                if (input.item==GRIP_THOMPSON) {
                     // The Thompson's thumb side is higher and farther
                     // forward, following the slope of the wooden grip.
                     assert(pose.posed[L_HAND][10]>.38f && pose.posed[L_HAND][9]>.85f);
@@ -369,7 +382,7 @@ static void extended_support(void) {
         right[12]=.155f;
         right[13]=1.455f;
         right[14]=(float[]){.67f,.52f,.42f}[i];
-        BodySupport handle=body_support(input.holding,input.barrel);
+        BodySupport handle=body_support(input.holding,input.barrel,input.item);
         BodyPoint centre=support_center(handle,input.barrel);
         left[12]=right[12]+centre.x-.065f;
         left[13]=right[13]+centre.y;
@@ -382,6 +395,72 @@ static void extended_support(void) {
         assert(fabsf(motion.fingers[0].grip-handle.curl)<.0001f);
         restore_body(&pose);
     }
+}
+
+// Roll and pitch the model, including the support target. A wrist placed
+// on the old gun1 pivot runs straight through a rifle's stock.
+static void stock_grips(void) {
+    const struct { unsigned item; float barrel, rear, front; } stocks[]={
+        {14,.81854f,-.051f,.310f}, {13,.81854f,-.041f,.310f},
+        {11,.89786f,-.041f,.340f}, {34,.89786f,-.041f,.340f},
+        {12,.44074f,-.024f,.205f}
+    };
+    fixture();
+    input.holding=BODY_HELD;
+    for (unsigned i=0;i<sizeof stocks/sizeof *stocks;++i) {
+        input.item=stocks[i].item;
+        input.barrel=stocks[i].barrel;
+        for (int k=0;k<=36;++k) {
+            key_turn(right,k*.17453293f,.28f);
+            memcpy(left,right,sizeof left);
+            for (int j=0;j<3;++j)
+                left[12+j]+=stocks[i].front*right[8+j]-.06f*right[j];
+            input.fallbackRight=k==36;
+            input.fingers[1].trigger=k%2;
+            draw(60);
+            float rear=0,front=0,wrist=0;
+            for (int j=0;j<3;++j) {
+                float palm=world(R_HAND,j)-right[12+j];
+                rear+=palm*right[8+j];
+                front+=(world(L_HAND,j)-right[12+j])*right[8+j];
+                wrist+=(palm-.0645f*pose.posed[R_HAND][j])*right[j];
+            }
+            assert(wrist>.035f && fabsf(rear-stocks[i].rear)<.0001f);
+            assert(motion.fingers[1].trigger<(k%2 ? .55f : .37f));
+            assert(motion.fingers[1].trigger>(k%2 ? .51f : .33f));
+            if (input.fallbackRight) check_palm(L_HAND,left);
+            else {
+                assert(fabsf(front-stocks[i].front)<.0001f);
+                assert(motion.fingers[0].grip<.51f);
+            }
+            restore_body(&pose);
+        }
+    }
+}
+
+static void wide_grips(void) {
+    fixture();
+    input.holding=BODY_HELD;
+    input.fingers[1]=(BodyHand){1,1};
+    for (int i=0;i<3;++i) {
+        input.item=(uint16_t[]){GRIP_MOLOTOV,GRIP_GRENADE,GRIP_BOTTLE}[i];
+        draw(60);
+        // The lit bottle, grenade and inverted bottle neck are all
+        // wider than a knife handle. A trigger press must not close the fist.
+        BodyHand hand=motion.fingers[1];
+        assert(hand.grip==hand.trigger && hand.grip<.70f);
+        assert(world(R_HAND,2)<right[14]-.015f);
+        check_palm(L_HAND,left);
+        restore_body(&pose);
+    }
+    input.holding=BODY_BAT;
+    input.item=GRIP_PLANK;
+    left[12]=right[12]-.12f;
+    left[13]=right[13]+.10f;
+    draw(60);
+    assert(world(R_HAND,0)>right[12]+.056f && world(L_HAND,0)<right[12]-.076f);
+    assert(motion.fingers[0].grip<.5f && motion.fingers[1].grip<.5f);
+    restore_body(&pose);
 }
 
 static void fingers(void) {
@@ -431,7 +510,8 @@ static void fingers(void) {
 
 static void turn_with_item(void) {
     fixture();
-    input.holding=1;
+    input.holding=BODY_HELD;
+    input.item=GRIP_THOMPSON;
     input.fingers[0].grip=1;
     input.barrel=.517f;
     left[12]=.04f;
@@ -929,6 +1009,44 @@ static void elbow_mesh(void) {
     }
 }
 
+// The four corners at each end of the distal index segment are shared
+// by all five cutscene outfits. Intersect its centreline with the gun's
+// symmetry plane and check the opening in the corresponding 4DS guard.
+static void trigger_guards(void) {
+    const struct { unsigned item; float barrel,y,z; } guns[]={
+        {6,.14865f,.014f,.064f}, {7,.27592f,.022f,.058f},
+        {8,.18806f,.029f,.065f}, {9,.18756f,.025f,.060f},
+        {10,.51693f,.018f,.062f}, {33,.51693f,.018f,.062f},
+        {11,.89786f,-.015f,.037f}, {34,.89786f,-.015f,.037f},
+        {12,.44074f,-.034f,.052f}, {13,.81854f,-.015f,.036f},
+        {14,.81854f,-.020f,.025f}
+    };
+    float light[3]={110,90,100};
+    fixture();
+    input.holding=BODY_HELD;
+    for (unsigned i=0;i<sizeof guns/sizeof *guns;++i) {
+        input.item=guns[i].item;
+        input.barrel=guns[i].barrel;
+        float rest=0;
+        for (int pressed=0;pressed<2;++pressed) {
+            input.fingers[1].trigger=pressed;
+            draw(60);
+            costume_pose(lit,&suit,&pose,motion.fingers,light);
+            float end[2][3]={{0}};
+            for (int k=0;k<8;++k) for (int j=0;j<3;++j)
+                end[k/4][j]+=.25f*(lit[suit.hand[1]+37+k].p[j]+MEMF(SKIN+0x40+4*j)-right[12+j]);
+            assert(end[0][0]<0 && end[1][0]>0);
+            float t=end[0][0]/(end[0][0]-end[1][0]);
+            float y=end[0][1]+t*(end[1][1]-end[0][1]);
+            float z=end[0][2]+t*(end[1][2]-end[0][2]);
+            assert(fabsf(y-guns[i].y)<.009f && fabsf(z-guns[i].z)<.017f);
+            if (pressed) assert(z<rest-.004f);
+            else rest=z;
+            restore_body(&pose);
+        }
+    }
+}
+
 // Optional: pass an Outfit number and feed the corresponding unmodified
 // 4DS on stdin. The normal host checks require no game data.
 static void outfit(enum Outfit id) {
@@ -1022,6 +1140,7 @@ static void outfit(enum Outfit id) {
         restore_body(&pose);
     }
     elbow_mesh();
+    trigger_guards();
     printf("Outfit %d, %u triangles, %u groups, pose, running and sleeve checks passed\n",id,triangles,suit.groups);
 }
 
@@ -1040,6 +1159,8 @@ int main(int argc,char **argv) {
     hands();
     two_handed();
     extended_support();
+    stock_grips();
+    wide_grips();
     wrist_roll();
     sleeve();
     jacket();

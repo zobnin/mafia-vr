@@ -352,9 +352,11 @@ turns gradually from the elbow to the cuff, keeping the elbow crease in place.
 Tommy grabs the weapon automatically when your left hand is in position.
 For a pistol or revolver, bring your left controller beside the right one.
 Tommy cups his shooting hand below the trigger guard. For a long gun,
-reach for the fore-end. On a bat or crowbar, reach for the handle just
-above your right hand. Move your left hand away to let go. The right
-controller sets the aim and drives the swing.
+reach for the fore-end. On rifles and shotguns his right wrist sits
+beside the stock and his left palm supports the wood from below.
+On a bat or crowbar, reach for the handle just above your right hand.
+For a plank, grab the opposite edge. Move your left hand away to let go.
+The right controller sets the aim and drives the swing.
 Losing tracking on either side releases the two-handed hold.
 
 The suit, suit with hat, overcoat, taxi uniform and work clothes use the
@@ -734,9 +736,13 @@ in `offhand -.20 -.39 .44 90` from -90 to 90 degrees. The hand should turn
 without pinching or twisting the cloth at the elbow.
 With the Thompson, try `hand -22 -20` and `offhand .07 -.28 .56`.
 For a pistol, try `hand 0 0` and `offhand .09 -.19 .40`.
-In both cases the hand should attach without pressing any buttons and stay
-in place as you squeeze and release the left grip. Try `offhand -.22 -.27 .34`
-to check that the hand lets go even with the grip squeezed.
+With the Mosin (scope off) or Springfield, try `hand 0 0` and
+`offhand .12 -.21 .69`. Check the wrist beside the stock and the index
+finger inside the trigger guard. The left hand should attach without
+pressing any buttons and stay in place as you squeeze and release the
+left grip. Try `offhand -.22 -.27 .34` to check that the hand lets go
+even with the grip squeezed.
+
 `offhand` alone restores live left tracking. Check both eyes at `tilt 83`
 during a walk, a jump and a crouch. With `level` active, use `lean 0 -.45 0`
 to simulate sitting down. In the `[body]` lines the eye height should drop

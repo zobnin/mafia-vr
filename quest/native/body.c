@@ -394,6 +394,75 @@ static void support_axes(V *aim,V *lateral,V across,V thumb,float weight,float *
     *aim=next;
 }
 
+// Fit the cutscene Rhand around each handle in model space (metres).
+// Offset the hand before solving the wrist and sleeve. Moving the model
+// instead would also move its muzzle, the off-hand target and hit nodes.
+static BodyHand grasp(const BodyInput *in,V *palm,V *aim,V *lateral) {
+    if (in->holding==BODY_BAT && in->item!=GRIP_PLANK) return (BodyHand){.84f,.84f};
+    if (in->holding==BODY_KNUCKLES) return (BodyHand){1,1};
+
+    Axes model={*lateral,cross(*aim,*lateral),*aim};
+    V offset,along=forward,thumb=up;
+    float trigger=in->fingers[1].trigger;
+    BodyHand fingers={.76f,.53f+.20f*trigger};
+    switch (in->item) {
+    case GRIP_MOSIN:
+    case GRIP_SPRINGFIELD:
+    case GRIP_PUMP:
+    case GRIP_PUMP_SILENT:
+        // Reach diagonally down and in. The stock passes between the
+        // thumb and fingers, with the wrist to its right.
+        along=(V){-.334565f,-.378013f,.863233f};
+        thumb=(V){.128428f,.889186f,.439153f};
+        if (in->item==GRIP_MOSIN) offset=(V){.016f,-.013f,-.051f};
+        else if (in->item==GRIP_SPRINGFIELD) offset=(V){.016f,-.008f,-.041f};
+        else offset=(V){.019f,-.010f,-.041f};
+        fingers=(BodyHand){.80f,.36f+.18f*trigger};
+        break;
+    case GRIP_SAWN:
+        along=(V){-.400472f,-.352841f,.845651f};
+        thumb=(V){.178302f,.875241f,.449624f};
+        offset=(V){.019f,-.028f,-.024f};
+        fingers=(BodyHand){.79f,.34f+.18f*trigger};
+        break;
+    case GRIP_THOMPSON:
+    case GRIP_THOMPSON_SILENT: offset=(V){.015f,-.007f,-.008f}; break;
+    case GRIP_DETECTIVE: offset=(V){.013f,-.010f,-.005f}; break;
+    case GRIP_MAGNUM:    offset=(V){.020f,-.003f,-.012f}; break;
+    case GRIP_SW10:      offset=(V){.015f,.004f,-.005f}; break;
+    case GRIP_1911:      offset=(V){.014f,0,-.010f}; break;
+    case GRIP_MOLOTOV:
+        offset=(V){0,.045f,-.043f};
+        fingers=(BodyHand){.35f,.35f};
+        break;
+    case GRIP_GRENADE:
+        offset=(V){.016f,0,-.019f};
+        fingers=(BodyHand){.50f,.50f};
+        break;
+    case GRIP_PLANK: {
+        BodySupport edge=plank_grip(1);
+        offset=edge.offset;
+        along=edge.aim;
+        thumb=edge.thumb;
+        fingers=(BodyHand){edge.curl,edge.curl};
+        break;
+    }
+    case GRIP_BOTTLE:
+        // The melee bottle is held by its slanted neck.
+        along=(V){.154912f,.387576f,.908728f};
+        thumb=(V){-.021771f,.920948f,-.389076f};
+        offset=(V){.015f,-.003f,-.017f};
+        fingers=(BodyHand){.67f,.67f};
+        break;
+    default:
+        return (BodyHand){.92f,in->barrel>0 ? .48f+.44f*trigger : .92f};
+    }
+    *palm=add(*palm,transform(model,offset),1);
+    *aim=unit(transform(model,along),model.z);
+    *lateral=transform(model,cross(thumb,along));
+    return fingers;
+}
+
 // In the 4DS bind pose gun1/gun2 point along +/-X of each fist. Invert
 // that socket, including the small offset from the wrist to the palm.
 // The item has already been aligned with its muzzle by held_pose().
@@ -406,18 +475,6 @@ static BodyHand arm(BodyPose *pose,BodyMotion *motion,int index,float scale,Axes
     V shoulder=add(top,transform(chest,(V){side*.171f,.018f,.012f}),1);
     const float *controller=side<0 ? in->left : in->right;
     BodyHand fingers=controller ? in->fingers[side>0] : (BodyHand){.grip=.32f,.trigger=.32f};
-    if (side>0 && in->holding) {
-        fingers.grip=in->holding==BODY_KNUCKLES ? 1 : in->holding==BODY_BAT ? .84f : .92f;
-        fingers.trigger=in->barrel>0 ? .48f+.44f*fingers.trigger : fingers.grip;
-    } else if (controller) {
-        // An idle controller represents a relaxed hand, not a flat palm.
-        // A full squeeze tucks the index finger into the fist too.
-        // With a relaxed grip it follows the trigger independently.
-        float closed=ease((fingers.grip-.4f)/.3f);
-        fingers.trigger=fmaxf(fingers.trigger,closed);
-        fingers.grip=.26f+.74f*fmaxf(fingers.grip,closed);
-        fingers.trigger=.19f+.81f*fingers.trigger;
-    }
     V palm,aim,lateral;
     if (controller) {
         aim=local(frame,vec(controller+8));
@@ -429,9 +486,20 @@ static BodyHand arm(BodyPose *pose,BodyMotion *motion,int index,float scale,Axes
         palm=add(shoulder,(V){side*.065f,-.49f,.20f+side*stride},1);
         palm.y=fmaxf(palm.y,.08f-pelvis.y+in->actor[13]);
     }
+    if (side>0 && in->holding) {
+        fingers=grasp(in,&palm,&aim,&lateral);
+    } else if (controller) {
+        // An idle controller represents a relaxed hand, not a flat palm.
+        // A full squeeze tucks the index finger into the fist too.
+        // With a relaxed grip it follows the trigger independently.
+        float closed=ease((fingers.grip-.4f)/.3f);
+        fingers.trigger=fmaxf(fingers.trigger,closed);
+        fingers.grip=.26f+.74f*fmaxf(fingers.grip,closed);
+        fingers.trigger=.19f+.81f*fingers.trigger;
+    }
     // Proximity closes the left hand around the weapon. The right
     // controller continues to aim it and drive its contact markers.
-    BodySupport handle=body_support(in->holding,in->barrel);
+    BodySupport handle=body_support(in->holding,in->barrel,in->item);
     if (side<0 && controller && in->right && !in->fallbackRight && handle.radius) {
         Axes grip={local(frame,vec(in->right)),local(frame,vec(in->right+4)),local(frame,vec(in->right+8))};
         V origin=local(frame,sub(position(in->right),pelvis));

@@ -2751,6 +2751,7 @@ static void direct_contacts(void) {
 
 static void support_controls(void) {
     const uint32_t gun=0x20000, tip=0x20400;
+    uint16_t saved=MEM16(PLAYER+0x4a0);
     MEM32(PLAYER+0x564)=gun;
     MEM8(PLAYER+0x1e5)=1;
     MEM32(gun+0xac)=MEM32(tip+0xac)=0x21;
@@ -2764,7 +2765,8 @@ static void support_controls(void) {
     for (int k=0;k<4;++k) {
         swing=(Swing){0};
         MEM32(PLAYER+0x210)=k ? tip : 0;
-        MEM32(PLAYER+0x1e8)=k==3 ? 1 : k ? 2 : ITEM_BAT;
+        MEM16(PLAYER+0x4a0)=(uint16_t[]){4,10,14,9}[k];
+        MEM32(PLAYER+0x1e8)=(unsigned[]){ITEM_BAT,3,2,1}[k];
         MEMF(tip+0x48)=(float[]){0,.517f,.819f,.1876f}[k];
         for (int i=-4;i<12;++i) {
             float axis[SDL_CONTROLLER_AXIS_MAX]={0};
@@ -2775,9 +2777,9 @@ static void support_controls(void) {
             leftHand.position=hand.position;
             // 90 degree roll around the controller ray. Include the
             // gun's lateral muzzle offset in the support location.
-            leftHand.position.x+=(float[]){-.1009f,.07205f,.032f,.01f}[k];
-            leftHand.position.y+=(float[]){-.02748f,-.03997f,-.02f,-.10f}[k];
-            leftHand.position.z-=(float[]){.03121f,.26836f,.819f*.38f,.02f}[k];
+            leftHand.position.x+=(float[]){-.1009f,.07205f,.048f,.01f}[k];
+            leftHand.position.y+=(float[]){-.02748f,-.03997f,-.041f,-.10f}[k];
+            leftHand.position.z-=(float[]){.03121f,.26836f,.310f,.02f}[k];
             fingerInput[0].grip=i>=-2 && i<7;
             swing_control(PLAYER,axis,.014f);
             assert(axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT]==fire);
@@ -2790,7 +2792,7 @@ static void support_controls(void) {
                 assert(fabsf(swing.gun.x+.02f)<.0001f && fabsf(swing.gun.y+.05f)<.0001f);
                 assert(fabsf(swing.gun.barrel-MEMF(tip+0x48))<.0001f);
                 assert(!swing.strike.speed);
-                if (k==3) {
+                if (k==2 || k==3) {
                     // The grip cannot tilt the barrel or move its ray.
                     assert(fabsf(tickGun[8])+fabsf(tickGun[9])<.0001f && tickGun[10]>.9999f);
                     assert(fabsf(tickGun[12]-.11f)<.0001f);
@@ -2821,6 +2823,15 @@ static void support_controls(void) {
                 }
             }
             assert(supporting_weapon(hand,leftHand));
+            if (k==2) {
+                // On the Mosin the hand releases 20 cm from the new
+                // fore-end position, even at the edge farthest from gun1.
+                leftHand.position.y-=.195f;
+                assert(supporting_weapon(hand,leftHand));
+                leftHand.position.y-=.010f;
+                assert(!supporting_weapon(hand,leftHand));
+                leftHand.position=grip;
+            }
             MEM32(PLAYER+0x210)=0;
             assert(!supporting_weapon(hand,leftHand));
             MEM32(PLAYER+0x210)=tip;
@@ -2838,6 +2849,7 @@ static void support_controls(void) {
         assert(swing.strike.speed && !swing.strike.side && strike_kind(&swing)==ITEM_FISTS);
     }
     fingerInput[0].grip=0;
+    MEM16(PLAYER+0x4a0)=saved;
     MEM32(PLAYER+0x564)=MEM32(PLAYER+0x210)=MEM32(PLAYER+0x1e8)=0;
     MEM8(PLAYER+0x1e5)=0;
     handTracked=leftTracked=0;

@@ -1587,7 +1587,7 @@ static void remember_grip(uint32_t player) {
 // Test the current hands, even before this frame's player tick or draw.
 // OpenXR forward is -Z. The handle is specified in game coordinates.
 static int supporting_weapon(XrPosef right,XrPosef left) {
-    BodySupport grip=body_support(swing.kind==ITEM_BAT ? BODY_BAT : BODY_HELD,swing.gun.barrel);
+    BodySupport grip=body_support(swing.kind==ITEM_BAT ? BODY_BAT : BODY_HELD,swing.gun.barrel,swing.item);
     if (!grip.radius) return 0;
     uint32_t root=MEM32(swing.owner+0x564);
     if (!root || !(MEM32(root+0xac)&1)) return 0;
@@ -3093,6 +3093,7 @@ static void walking_body(BodyPose *body,uint32_t player,const float actor[16],
         !player_in_control(player) || MEM32(player+0x6f8) || MEM32(player+0x700)) return;
     unsigned kind=MEM32(player+0x1e8);
     BodyInput input={.actor=actor,.base=base,.eye=eye,.tick=MEM32(game+0x2b0c),
+                     .item=MEM16(player+0x4a0),
                      .airborne=action==11 || action==3,.barrel=kind>=1 && kind<=3 ? barrel : 0,
                      .holding=!grip ? BODY_FREE : kind==ITEM_BAT ? BODY_BAT :
                               kind==ITEM_KNUCKLES ? BODY_KNUCKLES : BODY_HELD,

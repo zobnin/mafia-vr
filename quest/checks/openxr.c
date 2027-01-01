@@ -192,10 +192,13 @@ uint32_t fam_find_frame(const char *name) {
     return 0;
 }
 
-static uint32_t roomFlags, propFlags;
+static uint32_t roomFlags, propFlags, actorFlags;
 static uint32_t drawnWeapon, drawnSecondary, drawnItem, drawnProp;
 static float drawnPosition[3];
 void __real_recomp_ls3df_10062030(void) {
+    actorFlags = MEM32(MODEL+0xac);
+    // LS3D clears the in-view and clip flags even on skipped frames.
+    MEM32(MODEL+0xac) &= ~0x210000u;
     roomFlags = MEM32(ROOM_CHAIR+0xac);
     propFlags = MEM32(PROP_CHAIR+0xac);
     drawnWeapon = MEM32(WEAPON+0xac);
@@ -203,6 +206,25 @@ void __real_recomp_ls3df_10062030(void) {
     drawnItem = quest_held_model();
     drawnProp = MEM32(PICKUP_PROP+0xac);
     memcpy(drawnPosition,hle_ptr(PICKUP_PROP+0x40),sizeof drawnPosition);
+}
+
+static void actor_shadow(void) {
+    uint32_t saved = MEM32(MODEL+0xac);
+    mode = TOUCH_FOOT;
+    // Only the camera traversal skips the actor. Preserve a pre-existing
+    // skip flag and never switch on an actor that the game turned off.
+    const uint32_t flags[] = {0x21, 0x08000021, 0x20, 0x210021};
+    for (unsigned i=0; i<SDL_arraysize(flags); ++i) {
+        MEM32(MODEL+0xac) = flags[i];
+        render_hidden_actor(MODEL);
+        assert(actorFlags == (flags[i] | 0x08000000));
+        assert(MEM32(MODEL+0xac) == (flags[i] & ~0x210000u));
+    }
+    mode = TOUCH_CAR;
+    MEM32(MODEL+0xac) = saved;
+    render_hidden_actor(MODEL);
+    assert(actorFlags == (saved & ~1u) && MEM32(MODEL+0xac) == saved);
+    mode = TOUCH_FOOT;
 }
 
 static void armory_chair(void) {
@@ -1473,7 +1495,8 @@ static void pickup_items(void) {
             assert(!memcmp(hle_ptr(PICKUP_PROP+0x10),original,sizeof original));
             assert(!quest_held_model());
         }
-        render_gameplay(0);
+        if (i&1) render_hidden_actor(MODEL);
+        else render_gameplay(0);
         assert(drawnWeapon == 0x121 && !drawnItem && !(drawnProp&1));
         // A subsequent first aid animation must not bring the item back.
         MEM8(PLAYER+0xada) = 0;
@@ -3072,6 +3095,7 @@ int main(void) {
     state = XR_SESSION_STATE_FOCUSED;
     anchor = identity;
     controls_restore(&display,1,-1);
+    actor_shadow();
     steering_after_transfer();
     crosshair_aim();
     third_person_aim();

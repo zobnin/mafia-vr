@@ -2431,6 +2431,19 @@ static void render_gameplay(uint32_t reaching) {
     if (left) MEM32(left+0xac) |= 1;
 }
 
+// LS3D 1.2 detaches a shadow when its parent is off (0x10052af1).
+// On foot, skip the actor subtree in the visibility pass (0x10041e23)
+// instead. The VR skin and item are still submitted separately.
+static void render_hidden_actor(uint32_t model) {
+    const uint32_t on = 1, skip = 0x08000000u;
+    uint32_t flags = MEM32(model+0xac);
+    int walking = fam_touch_mode() == TOUCH_FOOT;
+    uint32_t mask = walking ? skip : on;
+    MEM32(model+0xac) = walking ? flags | skip : flags & ~on;
+    render_gameplay(0); // End any previous pickup reach.
+    MEM32(model+0xac) = (MEM32(model+0xac) & ~mask) | (flags & mask);
+}
+
 // The chase camera fades the entire actor, including attached items.
 // Override the submitted visuals' instance alpha during rendering,
 // preserving material opacity and normal scene depth.
@@ -3205,7 +3218,6 @@ void __wrap_recomp_ls3df_10062030(void) {
         } else if (fam_car_glance() || rear_glance(adjusted,base))
             hidden = model;
         if (hidden && !(MEM32(hidden+0xac)&1)) hidden=0;
-        if (hidden) MEM32(hidden+0xac)&=~1u;
         const float close = hidden || firstPerson ? .05f : driver_near(adjusted,base+12);
         memcpy(hle_ptr(cam + 0x144), &close, 4);
     }
@@ -3292,6 +3304,7 @@ void __wrap_recomp_ls3df_10062030(void) {
     }
     spriteCamera = cutscene ? original : scoped ? adjusted : base;
     if (cutscene) render_cutscene(original);
+    else if (hidden) render_hidden_actor(hidden);
     else render_gameplay(reaching);
     bodyVisual = 0;
     drawingPose = NULL;
@@ -3305,7 +3318,6 @@ void __wrap_recomp_ls3df_10062030(void) {
     trackingCamera = NULL;
     heldVisual = 0;
     restore_item(item);
-    if (hidden) MEM32(hidden+0xac) |= 1;
     memcpy(hle_ptr(cam + 0x10), original, sizeof original);
     MEM32(cam + 0x140) = fov;
     MEM32(cam + 0x144) = near_clip;

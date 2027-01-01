@@ -213,6 +213,62 @@ static void sleeve(void) {
     }
 }
 
+static void shadow(void) {
+    fixture();
+    // A turned character away from the origin. Include both cached and
+    // stale world transforms, and a shoulder that has no shadow geometry.
+    actor[0]=actor[10]=0;
+    actor[2]=-1; actor[8]=1;
+    actor[12]=12; actor[13]=5; actor[14]=-3;
+    memcpy(base,actor,sizeof actor);
+    base[13]+=1.68f;
+    memcpy(eye,base,sizeof eye);
+    input.right=NULL;
+    memcpy(left,actor,sizeof left);
+    left[12]+=.36f; left[13]+=1.42f; left[14]+=.25f;
+    for (int i=0;i<BODY_JOINTS;++i) {
+        uint32_t j=joint(i);
+        MEM32(j+0xac)=1 | (i%2 ? 0x20 : 0) | (i==LEFT+SHOULDER ? 0 : 0x8000);
+        MEM32(j+0x118)=41;
+        memcpy(hle_ptr(j+0x10),identity,64);
+        MEMF(j+0x40)=100+i;
+    }
+    memcpy(before,guest,sizeof before);
+    draw(0);
+    const float *hips=hle_ptr(SKIN+0x10);
+    for (int i=0;i<BODY_JOINTS;++i) {
+        uint32_t j=joint(i);
+        if (i==LEFT+SHOULDER) {
+            assert(!memcmp(before+j+0x10,hle_ptr(j+0x10),64));
+            continue;
+        }
+        assert(MEM32(j+0xac)&0x20);
+        assert(MEM32(j+0x118)==42);
+        const float *m=hle_ptr(j+0x10);
+        for (int col=0;col<16;col+=4)
+            for (int k=0;k<4;++k) {
+                float expected=0;
+                for (int axis=0;axis<4;++axis)
+                    expected+=hips[axis*4+k]*pose.posed[i][col+axis];
+                assert(fabsf(m[col+k]-expected)<1e-5f);
+            }
+    }
+    float wristY=MEMF(joint(L_HAND)+0x44);
+    restore_body(&pose);
+    for (int i=0;i<BODY_JOINTS;++i) {
+        uint32_t j=joint(i);
+        assert(!memcmp(before+j+0x10,hle_ptr(j+0x10),64));
+        assert(!memcmp(before+j+0xac,hle_ptr(j+0xac),4));
+        assert(MEM32(j+0x118)==(i==LEFT+SHOULDER ? 41 : 43));
+    }
+    // A new controller sample can arrive before the next game tick.
+    left[13]+=.3f;
+    draw(0);
+    assert(fabsf(MEMF(joint(L_HAND)+0x44)-wristY-.3f)<1e-5f);
+    assert(MEM32(joint(L_HAND)+0x118)==44);
+    restore_body(&pose);
+}
+
 static void hands(void) {
     fixture();
     memcpy(before,guest,sizeof before);
@@ -980,6 +1036,7 @@ int main(int argc,char **argv) {
     turn_with_item();
     relaxed_arms();
     punches();
+    shadow();
     hands();
     two_handed();
     extended_support();

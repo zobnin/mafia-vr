@@ -27,6 +27,8 @@ enum { THIGH, SHIN, FOOT, SHOULDER, ARM, ELBOW, HAND };
 typedef struct {
     uint32_t skin, joint[BODY_JOINTS];
     float base[16], saved[BODY_JOINTS][16];
+    uint32_t worldFlags[BODY_JOINTS];
+    float world[BODY_JOINTS][16];
     float posed[BODY_JOINTS][16];
     float crease[2][16], cuff[2][16]; // Cutscene sleeve frames, separate from the hand.
 } BodyPose;

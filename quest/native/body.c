@@ -575,6 +575,27 @@ static void solve(BodyPose *p,float base[16],BodyMotion *m,uint32_t skin,
     }
 }
 
+// LS3D binds shadow geometry to individual frames (0x100511b5).
+// The shadow pass reads world matrices, not the skinning cache, and
+// reuses its vertices while the sum of frame revisions stays unchanged
+// (0x10051b30). Controller motion alone must refresh the silhouette.
+enum { SHADOW_FRAME=0x8000, WORLD_VALID=0x20 };
+static void pose_shadow(BodyPose *p,const float base[16]) {
+    Axes frame={vec(base),vec(base+4),vec(base+8)};
+    for (int i=0;i<BODY_JOINTS;++i) {
+        uint32_t j=p->joint[i];
+        p->worldFlags[i]=MEM32(j+0xac);
+        if (!(p->worldFlags[i]&SHADOW_FRAME)) continue;
+        float *world=hle_ptr(j+0x10);
+        memcpy(p->world[i],world,sizeof p->world[i]);
+        const float *m=p->posed[i];
+        Axes axes={transform(frame,vec(m)),transform(frame,vec(m+4)),transform(frame,vec(m+8))};
+        matrix(world,axes,add(position(base),transform(frame,position(m)),1),1);
+        MEM32(j+0xac)|=WORLD_VALID;
+        ++MEM32(j+0x118);
+    }
+}
+
 static void apply(const BodyPose *p,const float base[16],const float joints[][16]) {
     memcpy(hle_ptr(p->skin+0x10),base,sizeof p->base);
     for (int i=0;i<BODY_JOINTS;++i)
@@ -607,8 +628,17 @@ void pose_body(BodyPose *p,BodyMotion *motion,uint32_t player,const BodyInput *i
     *motion=next;
     p->skin=skin;
     apply(p,base,p->posed);
+    pose_shadow(p,base);
 }
 
 void restore_body(const BodyPose *p) {
-    if (p->skin) apply(p,p->base,p->saved);
+    if (!p->skin) return;
+    apply(p,p->base,p->saved);
+    for (int i=0;i<BODY_JOINTS;++i) {
+        if (!(p->worldFlags[i]&SHADOW_FRAME)) continue;
+        uint32_t j=p->joint[i];
+        memcpy(hle_ptr(j+0x10),p->world[i],sizeof p->world[i]);
+        MEM32(j+0xac)=(MEM32(j+0xac)&~WORLD_VALID) | (p->worldFlags[i]&WORLD_VALID);
+        ++MEM32(j+0x118);
+    }
 }

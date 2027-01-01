@@ -385,9 +385,11 @@ You can play seated or standing. Lowering the headset moves your view
 without bending Tommy's knees. Use **Crouch** (X + right grip by default)
 to lower both Tommy's body and his collision height.
 Body sway leaves the camera and shot direction unchanged. The renderer
-submits the skin and weapon separately with scene lighting and depth,
-then restores the original pose. The scope, box carrying,
-vehicles, trains and scripted camera views keep their own rendering.
+submits the skin and weapon separately with scene lighting and depth.
+Tommy's shadow includes his head and follows the VR pose of his body
+and both hands. The renderer restores the original pose after each draw.
+The scope, box carrying, vehicles, trains and scripted camera views keep
+their own rendering.
 
 In third person, turn your head to aim a gun. The crosshair stays 10 m
 straight ahead of the headset. You can look up at a window or shoot to
@@ -742,6 +744,9 @@ while the hips stay at standing height until you send `duck`. Restore the
 head offset with `lean 0 0 0`. Check the collar at `tilt 90` and again with
 `lean 0 -.08 0`. Reset both offsets, switch to third person with `r3` and
 check that the original head is visible. Switch back before testing hands.
+In daylight, face away from the sun and look down at Tommy's shadow.
+Compare `offhand -.63 .12 .28` with `offhand`. The left arm should rise
+and fall while the silhouette stays connected at the waist.
 After `hand 0 0`, use `punch` to simulate a closed-fist jab and return or `swing`
 to rotate the wrist in place. With a bat or knife, `series` simulates
 four 24 cm sweeps lasting 65 ms each, 780 ms apart. Use `series CM MS`

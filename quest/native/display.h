@@ -9,7 +9,7 @@ typedef struct {
     EyeSize sizes[MAX_SIZES];
     float rates[MAX_RATES];
     int count, rate_count, selected, rate, default_rate;
-    int lens_flare, crosshair, snap_degrees, changed;
+    int lens_flare, subtitles, crosshair, snap_degrees, changed;
     int flat; // Virtual screen for this session.
 } QuestDisplay;
 
@@ -103,5 +103,6 @@ static inline void display_restore(QuestDisplay *d, int w, int h, float hz) {
 static inline void display_reset(QuestDisplay *d) {
     display_restore(d,0,0,0);
     d->lens_flare = 0;
+    d->subtitles = 0;
     controls_restore(d,1,-1);
 }

@@ -1,6 +1,52 @@
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 #include "../native/display.h"
+
+static char profile_dir[] = "/tmp/quest-display-XXXXXX";
+const char *fam_user_dir(void) { return profile_dir; }
+
+static void check_subtitle_config(void) {
+    if (!mkdtemp(profile_dir)) abort();
+    char path[sizeof profile_dir + sizeof "/quest-display.cfg"];
+    snprintf(path,sizeof path,"%s/quest-display.cfg",profile_dir);
+    display=(QuestDisplay){.rates={72,90},.rate_count=2};
+    display_sizes(&display,"Quest 3",(EyeSize){1680,1760},(EyeSize){4096,4096});
+
+    // Reload from a previous On state so a missing default cannot pass by accident.
+    display.subtitles=1;
+    display_load();
+    assert(!display.subtitles && display.crosshair && display.snap_degrees==45);
+    const char *legacy[]={
+        "1440 1440 90 0 0\n",
+        "resolution=1440x1440\nrefresh_hz=90\ncrosshair=off\nturn=smooth\n"
+    };
+    for (size_t i=0; i<sizeof legacy/sizeof legacy[0]; ++i) {
+        FILE *f=fopen(path,"w");
+        if (!f) abort();
+        fputs(legacy[i],f);
+        if (fclose(f)) abort();
+        display.subtitles=1;
+        display_load();
+        assert(!display.subtitles && !display.crosshair && !display.snap_degrees);
+        assert(display.selected==2 && display.rate==1);
+    }
+
+    display.subtitles=1;
+    display_save();
+    display_reset(&display);
+    display_load();
+    assert(display.subtitles && !display.crosshair && !display.snap_degrees);
+    assert(display.selected==2 && display.rate==1);
+
+    display_reset(&display);
+    display_save();
+    display.subtitles=1;
+    display_load();
+    assert(!display.subtitles && display.crosshair && display.snap_degrees==45);
+    if (remove(path) || rmdir(profile_dir)) abort();
+}
 
 static void check_outline(float row, const char *text, float top, float bottom, float pitch) {
     const MenuFocus focus={{.25f,.2f,.2f,row/600.f},text ? 1u : 0u,text,0,1};
@@ -40,10 +86,12 @@ static void check_profile(const char *model, int w, int h) {
     // Options -> VR resets both groups together.
     display_restore(&d,1440,1440,119.99f);
     d.lens_flare=1;
+    d.subtitles=1;
     controls_restore(&d,0,0);
     assert(d.selected==2 && d.rate==3 && !d.crosshair && !d.snap_degrees);
     display_reset(&d);
-    assert(d.selected==0 && d.rate==1 && !d.lens_flare && d.crosshair && d.snap_degrees==45);
+    assert(d.selected==0 && d.rate==1 && !d.lens_flare && !d.subtitles);
+    assert(d.crosshair && d.snap_degrees==45);
     controls_restore(&d,0,180);
     assert(!d.crosshair && d.snap_degrees==45);
     display_restore(&d,9999,1920,90);
@@ -72,6 +120,7 @@ int main(void) {
     check_profile("Quest 2",1832,1920);
     check_profile("Quest 3",2064,2208);
     check_profile("Quest 3S",1832,1920);
+    check_subtitle_config();
     QuestDisplay d={0};
     display_sizes(&d,"Quest 3",(EyeSize){1440,1440},(EyeSize){2048,2048});
     assert(d.count==2 && d.sizes[0].width==1440);

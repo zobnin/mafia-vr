@@ -546,6 +546,8 @@ the regular controls, audio and graphics preferences unchanged.
 * **Lens Flare** is off by default. Turn it on to see coloured rings when
   looking towards the sun. The rings fade at the edges to hide the square
   texture corners. Lamp glows stay visible either way.
+* **Subtitles** are off by default. Turn them on to see dialogue on the HUD
+  in VR and on the virtual screen. The original PC profile stays unchanged.
 
 **Controls**
 
@@ -560,8 +562,8 @@ the regular controls, audio and graphics preferences unchanged.
 
 The game saves these settings in `userdata/quest-display.cfg`. It reads
 older numeric profiles and writes named settings such as `turn=smooth`,
-`turn=snap 30`, `lens_flare=on` and `crosshair=off` the next time you change
-a setting.
+`turn=snap 30`, `lens_flare=on`, `subtitles=on` and `crosshair=off` the next
+time you change a setting.
 
 ### Rendering
 
@@ -617,7 +619,9 @@ build/quest/check-grip
 cc -std=c11 -O2 -fno-strict-aliasing -Ithird_party/pcrecomp/recomp32 -Ithird_party/pcrecomp/win32hle \
     quest/checks/body.c quest/native/body.c quest/native/body_mesh.c quest/native/costume.c -lm -o build/quest/check-body
 build/quest/check-body
-cc -std=c11 quest/checks/display.c -lm -o build/quest/check-display
+cc -std=gnu11 -ffunction-sections -Wl,--gc-sections \
+    -Iruntime -Ithird_party/pcrecomp/recomp32 -Ithird_party/pcrecomp/win32hle \
+    quest/checks/display.c quest/native/display.c -lm -o build/quest/check-display
 build/quest/check-display
 cc -std=c11 -O2 -fno-strict-aliasing -Ithird_party/pcrecomp/recomp32 -Ithird_party/pcrecomp/win32hle \
     quest/checks/armory.c quest/native/armory.c -lm -o build/quest/check-armory

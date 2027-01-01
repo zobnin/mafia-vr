@@ -1720,7 +1720,13 @@ void __wrap_recomp_game_005FB060(void) {
     // match this colour while G_Interface is drawing the active fade.
     cutsceneFadeRGB = stereo && MEMF(hud + 0x4484) > 0 ? MEM32(hud + 0x4488) : 0;
     if (hideSpawnCar) MEM32(fade) = 0xff000000;
+    // Game 1.2 checks the PC Controls subtitle option at 0x601375. Apply
+    // the Quest setting only during the HUD draw, leaving the profile intact.
+    const uint32_t subtitles = 0x6d4b47;
+    uint8_t savedSubtitles = MEM8(subtitles);
+    MEM8(subtitles) = display.subtitles;
     __real_recomp_game_005FB060();
+    MEM8(subtitles) = savedSubtitles;
     if (hideSpawnCar) MEM32(fade) = color;
     hudFlags = cutsceneFadeRGB = 0;
     MEM32(flags) |= hidden;

@@ -553,9 +553,29 @@ static void newspaper_cuts(void) {
 }
 
 static uint32_t drawnFade, drawnFlags;
+static uint8_t drawnSubtitles;
 void __real_recomp_game_005FB060(void) {
     drawnFade = MEM32(g_ecx + 0x4478);
     drawnFlags = MEM32(g_ecx + 0x40a4);
+    drawnSubtitles = MEM8(0x6d4b47);
+}
+
+static void dialogue_subtitles(void) {
+    const uint32_t hud=0x6bf980, flags=hud+0x40a4;
+    for (int vr=0; vr<=1; ++vr) {
+        stereo=vr;
+        for (int on=0; on<=1; ++on) {
+            display.subtitles=on;
+            MEM8(0x6d4b47)=!on; // Simulate a PC profile with the opposite choice.
+            MEM32(flags)=0x4000;
+            g_ecx=hud;
+            __wrap_recomp_game_005FB060();
+            assert(drawnSubtitles==on && drawnFlags==(vr ? 0 : 0x4000));
+            assert(MEM8(0x6d4b47)==!on && MEM32(flags)==0x4000);
+        }
+    }
+    display.subtitles=0;
+    MEM32(flags)=0;
 }
 
 static uint32_t draw_fade(unsigned skipped, int darkening, uint32_t color) {
@@ -3214,6 +3234,7 @@ int main(void) {
     armory_chair();
     port_cargo();
     checkpoint_fade();
+    dialogue_subtitles();
     blood_effects();
     hit_reactions();
     jump_launch();

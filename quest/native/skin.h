@@ -7,10 +7,14 @@
 // cockpit and on-foot poses operate on its LS3D 1.2 skinning cache.
 static inline uint32_t player_skin(uint32_t player) {
     uint32_t skin=MEM32(player+0xab4);
-    if (!skin || MEM32(skin+0x110)!=1 || !MEM32(skin+0x220) || MEM32(skin+0x21c)>64)
-        return 0;
+    if (!skin || MEM32(skin+0x110)!=1) return 0;
     uint32_t type=MEM32(skin+0x1d4);
     return type==0x524d4d53 || type==0x4d474e53 ? skin : 0;
+}
+
+static inline int skin_has_joints(uint32_t skin) {
+    unsigned count=MEM32(skin+0x21c);
+    return count && count<=64 && MEM32(skin+0x220);
 }
 
 static inline const char *joint_name(uint32_t skin, uint32_t joint) {

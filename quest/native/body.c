@@ -676,6 +676,17 @@ static void apply(const BodyPose *p,const float base[16],const float joints[][16
 void pose_body(BodyPose *p,BodyMotion *motion,uint32_t player,const BodyInput *in) {
     uint32_t skin=player_skin(player);
     if (!skin || !(MEM32(skin+0xac)&1)) return;
+    // LS3D binds the joints lazily on the first ordinary draw (0x10054f70).
+    // VR skips that traversal, so a freshly loaded skin may still be unbound.
+    if (!MEM32(skin+0x220)) {
+        if (MEM32(skin+0x21c) || !MEM32(skin+0x1e0) || !MEM32(skin+0x124) ||
+            (MEM32(skin+0x1d8)&0x10000)) return;
+        uint32_t saved=g_ecx;
+        g_ecx=skin;
+        hle_call_guest(0x10054c20,0,NULL);
+        g_ecx=saved;
+    }
+    if (!skin_has_joints(skin)) return;
     if (!(MEM32(skin+0xac)&0x20)) {
         uint32_t saved=g_ecx;
         g_ecx=skin;

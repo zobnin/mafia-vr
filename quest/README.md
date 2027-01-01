@@ -743,6 +743,12 @@ pressing any buttons and stay in place as you squeeze and release the
 left grip. Try `offhand -.22 -.27 .34` to check that the hand lets go
 even with the grip squeezed.
 
+For a fresh load of the Old Prison tower checkpoint in `mise17-vezeni`,
+set `level`, `hand 0 -45` and `offhand -.23 -.33 .40` before confirming
+the save. Stay in first person. The first `[body]` line should have a
+nonzero skin, even if it reports action 2. Look down with `tilt 68` and
+check that the coat and hands are visible without pressing `r3`.
+
 `offhand` alone restores live left tracking. Check both eyes at `tilt 83`
 during a walk, a jump and a crouch. With `level` active, use `lean 0 -.45 0`
 to simulate sitting down. In the `[body]` lines the eye height should drop

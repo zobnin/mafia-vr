@@ -18,11 +18,22 @@ static float actor[16],base[16],eye[16],left[16],right[16];
 static BodyMotion motion;
 static BodyInput input;
 static BodyPose pose;
+static unsigned bindings;
 static uint32_t joint(int i) { return BONES+0x400*i; }
 
 uint32_t hle_call_guest(uint32_t addr,int count,const uint32_t *args) {
     assert(!count && !args);
-    if (addr==0x1001c7d0) {
+    if (addr==0x10054c20) {
+        assert(g_ecx==SKIN && !MEM32(SKIN+0x220) && !MEM32(SKIN+0x21c));
+        ++bindings;
+        if (MEM32(joint(BACK1)+0x110)!=10) {
+            g_ecx=0;
+            return 0;
+        }
+        MEM32(SKIN+0x21c)=BODY_JOINTS;
+        MEM32(SKIN+0x220)=LIST;
+        for (int i=0;i<BODY_JOINTS;++i) MEM32(joint(i)+0x208)=SKIN;
+    } else if (addr==0x1001c7d0) {
         assert(g_ecx==SKIN);
         MEM32(SKIN+0xac)|=0x20;
     } else {
@@ -86,6 +97,35 @@ static void draw(int elapsed) {
             assert(fabsf(n-1)<1e-4f);
         }
     }
+}
+
+// Old Prison tower. VR can be the first view to draw this skin.
+static void first_draw(void) {
+    fixture();
+    MEM32(SKIN+0x21c)=MEM32(SKIN+0x220)=0;
+    for (int i=0;i<BODY_JOINTS;++i) MEM32(joint(i)+0x208)=0;
+    MEM32(SKIN+0x124)=joint(BACK1);
+    bindings=0;
+    pose=(BodyPose){0};
+    pose_body(&pose,&motion,PLAYER,&input);
+    assert(!pose.skin && !bindings && g_ecx==PLAYER); // Mesh still loading.
+
+    MEM32(SKIN+0x1e0)=0x1800;
+    MEM32(SKIN+0x1d8)=0x10000;
+    pose_body(&pose,&motion,PLAYER,&input);
+    assert(!pose.skin && !bindings && g_ecx==PLAYER);
+    MEM32(SKIN+0x1d8)=0;
+    // LS3D found no joints yet. Retry when the skeleton becomes available.
+    MEM32(joint(BACK1)+0x110)=0;
+    pose_body(&pose,&motion,PLAYER,&input);
+    assert(!pose.skin && bindings==1 && !motion.skin && g_ecx==PLAYER);
+    MEM32(joint(BACK1)+0x110)=10;
+    draw(14);
+    assert(bindings==2);
+    restore_body(&pose);
+    draw(14);
+    assert(bindings==2); // Keep the engine's table across draws.
+    restore_body(&pose);
 }
 
 static float world(int i,int axis) {
@@ -1150,6 +1190,7 @@ int main(int argc,char **argv) {
         outfit(atoi(argv[1]));
         return 0;
     }
+    first_draw();
     hand_shapes();
     fingers();
     turn_with_item();

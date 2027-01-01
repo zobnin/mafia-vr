@@ -123,7 +123,7 @@ void driver_grip(DriverGrip *grip, uint32_t player, const float actor[16],
     unsigned pose=MEM32(player+0x70)&0x1ff;
     if (MEM32(player+0xac) || MEM32(player+0x5e4)!=1 || (pose!=0xf9 && pose!=0xfa)) return;
     uint32_t skin=player_skin(player);
-    if (!skin || !(MEM32(skin+0xac)&0x20) || !find_arms(grip,skin)) return;
+    if (!skin || !(MEM32(skin+0xac)&0x20) || !skin_has_joints(skin) || !find_arms(grip,skin)) return;
     for (int i=0; i<2; ++i)
         for (int j=0; j<3; ++j)
             if (!read_joint(grip->joint[i][j],grip->saved[i][j])) return;

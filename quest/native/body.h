@@ -35,8 +35,8 @@ typedef struct {
 
 // base is the level walking camera, eye includes physical headset motion.
 // A missing controller is NULL. For guns right is the muzzle-aligned
-// model frame. Both palms are placed relative to that same frame.
-enum BodyGrip { BODY_FREE, BODY_HELD, BODY_BAT, BODY_KNUCKLES };
+// model frame. For a box both matrices are already palm targets.
+enum BodyGrip { BODY_FREE, BODY_HELD, BODY_BAT, BODY_KNUCKLES, BODY_BOX };
 
 // Game 1.2 inventory numbers (G_Human + 0x4a0). The Springfield and
 // Mosin share a muzzle distance but have different trigger positions.

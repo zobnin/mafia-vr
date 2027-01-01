@@ -486,7 +486,9 @@ static BodyHand arm(BodyPose *pose,BodyMotion *motion,int index,float scale,Axes
         palm=add(shoulder,(V){side*.065f,-.49f,.20f+side*stride},1);
         palm.y=fmaxf(palm.y,.08f-pelvis.y+in->actor[13]);
     }
-    if (side>0 && in->holding) {
+    if (in->holding==BODY_BOX) {
+        fingers=(BodyHand){.24f,.24f};
+    } else if (side>0 && in->holding) {
         fingers=grasp(in,&palm,&aim,&lateral);
     } else if (controller) {
         // An idle controller represents a relaxed hand, not a flat palm.
@@ -637,7 +639,7 @@ static void solve(BodyPose *p,float base[16],BodyMotion *m,uint32_t skin,
         BodyHand target=arm(p,m,i,scale,chest,top,frame,pelvis,in,-stride);
         BodyHand *hand=&m->fingers[i];
         float curl=target.grip>.95f ? fminf(1,ms/22.f) : blend;
-        if (i && in->holding==BODY_KNUCKLES) curl=1;
+        if (in->holding==BODY_BOX || (i && in->holding==BODY_KNUCKLES)) curl=1;
         hand->grip+=curl*(clamp(target.grip,0,1)-hand->grip);
         hand->trigger+=curl*(clamp(target.trigger,0,1)-hand->trigger);
     }

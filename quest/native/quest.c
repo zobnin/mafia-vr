@@ -2317,6 +2317,35 @@ static HeldModel place_box(uint32_t box, const float actor[16], float eyeHeight)
     return place_model(box,0,pose);
 }
 
+// The bednakl2/3 root pivots at gun1 and is pitched about 33 degrees.
+// Use the Box02 visual's local bounds and its world matrix after place_box.
+static int box_hands(uint32_t box, float left[16], float right[16]) {
+    uint32_t mesh=MEM32(box+0x124);
+    if (!mesh || MEM32(mesh+0x110)!=1 || !(MEM32(mesh+0xac)&0x40)) return 0;
+    const float *lo=hle_ptr(mesh+0xb0), *hi=hle_ptr(mesh+0xbc);
+    float world[16];
+    frame_matrix(mesh,world);
+    // Scale the corners with the crate, but keep both hands life-size.
+    for (int i=0;i<3;++i) {
+        const float *axis=world+4*i;
+        float scale=sqrtf(dot3(axis,axis));
+        if (!(scale>0 && hi[i]>lo[i])) return 0;
+        for (int k=0;k<3;++k) left[4*i+k]=axis[k]/scale;
+        left[4*i+3]=0;
+    }
+    memcpy(right,left,12*sizeof(float));
+    // At 24% curl the thumbs meet the near face 51 mm ahead of the
+    // palm sockets and the fingers wrap 18 mm inward along the sides.
+    float height=.5f*(lo[1]+hi[1]);
+    for (int k=0;k<3;++k) {
+        float edge=world[12+k]+height*world[4+k]+lo[2]*world[8+k]-.051f*left[8+k];
+        left[12+k]=edge+lo[0]*world[k]-.018f*left[k];
+        right[12+k]=edge+hi[0]*world[k]+.018f*right[k];
+    }
+    left[15]=right[15]=1;
+    return 1;
+}
+
 // Preserve animation only in the render pass. The game still owns the
 // release event, inventory and the separate object in flight.
 static void animate_throw(uint32_t player, uint32_t root, const float actor[16],float pose[16]) {
@@ -3086,11 +3115,11 @@ void __wrap_recomp_game_005937B0(void) {
 
 static void walking_body(BodyPose *body,uint32_t player,const float actor[16],
                          const float base[16],const float eye[16],XrPosef origin,
-                         const float *grip,float barrel) {
+                         uint32_t box,const float *grip,float barrel) {
     uint32_t game=player_game(), action=MEM32(player+0x40c);
     unsigned clip=MEM32(player+0x70)&0x1ff;
     if (fam_touch_mode()!=TOUCH_FOOT || MEM32(game+0x5c)!=WALK_VIEW ||
-        !player_in_control(player) || MEM32(player+0x6f8) || MEM32(player+0x700)) return;
+        !player_in_control(player) || MEM32(player+0x700)) return;
     unsigned kind=MEM32(player+0x1e8);
     BodyInput input={.actor=actor,.base=base,.eye=eye,.tick=MEM32(game+0x2b0c),
                      .item=MEM16(player+0x4a0),
@@ -3101,9 +3130,21 @@ static void walking_body(BodyPose *body,uint32_t player,const float actor[16],
                      .crouch=crouch_amount(&crouch)};
     if (action==4 && (clip==0x68 || clip==0x69))
         input.ledge=MEMF(player+0x8c)*(clip==0x68 ? .6f : 1.f);
-    float left[16],right[16];
+    float left[16],right[16],carry[16];
     XrPosef pose;
-    if (test && showOffhand) {
+    if (box) {
+        // Match place_box: looking around turns the eyes, not the load
+        // or the shoulders. Keep stick turns and walking motion.
+        memcpy(carry,base,sizeof carry);
+        turn_player(carry,-bodyYaw);
+        turn_player(carry+8,-bodyYaw);
+        input.base=carry;
+        if (box_hands(box,left,right)) {
+            input.holding=BODY_BOX;
+            input.left=left;
+            input.right=right;
+        }
+    } else if (test && showOffhand) {
         memcpy(left,base,sizeof left);
         float angle=offhandRoll*.017453293f;
         float c=cosf(angle),s=sinf(angle);
@@ -3120,7 +3161,7 @@ static void walking_body(BodyPose *body,uint32_t player,const float actor[16],
     if (grip) {
         input.right=grip;
         input.fallbackRight=!(handTest ? handTest>0 : handTracked);
-    } else if (right_pose(&pose)) {
+    } else if (!box && right_pose(&pose)) {
         tracked_camera(right,base,origin,pose);
         input.right=right;
     }
@@ -3214,8 +3255,8 @@ void __wrap_recomp_ls3df_10062030(void) {
                 }
                 trackedGun = valid && equipped(player);
             }
-            if (!box && !scoped && (MEM32(model+0xac)&1))
-                walking_body(&body,player,actor,base,adjusted,origin,grip,item.barrel);
+            if (!scoped && (MEM32(model+0xac)&1))
+                walking_body(&body,player,actor,base,adjusted,origin,box,grip,item.barrel);
         } else if (fam_car_glance() || rear_glance(adjusted,base))
             hidden = model;
         if (hidden && !(MEM32(hidden+0xac)&1)) hidden=0;

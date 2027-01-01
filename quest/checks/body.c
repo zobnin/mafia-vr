@@ -309,6 +309,35 @@ static void shadow(void) {
     restore_body(&pose);
 }
 
+static void carrying_box(void) {
+    fixture();
+    input.fingers[0]=input.fingers[1]=(BodyHand){1,1};
+    draw(14);
+    restore_body(&pose);
+
+    input.holding=BODY_BOX;
+    // The near corners of a 55 cm crate, centred 75 cm ahead of Tommy.
+    left[12]=-.293f; right[12]=.293f;
+    left[13]=right[13]=1.12f;
+    for (int step=0;step<80;++step) {
+        actor[14]+=.018f;
+        eye[14]=base[14]=actor[14]+.12f;
+        left[14]=right[14]=actor[14]+.424f;
+        draw(14);
+        check_palm(L_HAND,left);
+        check_palm(R_HAND,right);
+        for (int i=0;i<2;++i) {
+            assert(fabsf(motion.fingers[i].grip-.24f)<.0001f);
+            assert(fabsf(motion.fingers[i].trigger-.24f)<.0001f);
+        }
+        restore_body(&pose);
+    }
+    input.holding=BODY_FREE;
+    draw(60);
+    assert(motion.fingers[0].grip==1 && motion.fingers[1].grip==1);
+    restore_body(&pose);
+}
+
 static void hands(void) {
     fixture();
     memcpy(before,guest,sizeof before);
@@ -1198,6 +1227,7 @@ int main(int argc,char **argv) {
     punches();
     shadow();
     hands();
+    carrying_box();
     two_handed();
     extended_support();
     stock_grips();

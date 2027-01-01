@@ -9,10 +9,13 @@ void *SDL_AndroidGetActivity(void);
 #include "../native/quest.c"
 #include "../../runtime/pad_controls.c"
 
-static uint8_t guest[0x700000];
+// The scene wrapper also accesses LS3D's LOD factor at 0x100bfcf0.
+// Keep this in zero-initialized storage so Linux only backs touched pages.
+static uint8_t guest[0x100c0000];
 ptrdiff_t g_mem_base;
 uint32_t g_eax, g_ecx, g_esi, g_esp;
 enum { MISSION = 0x1000, GAME = 0x2000, PLAYER = 0x6000, CAM = 0x8000, MODEL = 0xa000 };
+enum { CARGO_MESH = 0x1d000 };
 
 static unsigned jumps, changes, doubleTap, glassHits;
 static unsigned jumpPose, jumpSelector, starts;
@@ -92,6 +95,16 @@ static void touch_profile(void) {
 static void contact_loop(void);
 static unsigned contactTicks;
 uint32_t hle_call_guest(uint32_t addr, int n, const uint32_t *args) {
+    if (addr==0x1001c7d0 && g_ecx==CARGO_MESH) {
+        // Resolve Box02 only when requested, using the current crate pose.
+        const float *root=hle_ptr(MEM32(g_ecx+0x120)+0x10), *local=hle_ptr(g_ecx+0x50);
+        float *world=hle_ptr(g_ecx+0x10);
+        for (int col=0;col<16;col+=4) for (int j=0;j<4;++j)
+            world[col+j]=root[j]*local[col]+root[4+j]*local[col+1]+
+                         root[8+j]*local[col+2]+root[12+j]*local[col+3];
+        MEM32(g_ecx+0xac)|=0x20;
+        return 0;
+    }
     if (addr==0x570c6d) {
         assert(n==43 && g_esi==PLAYER && MEM8(PLAYER+0x5e0)==1);
         if (!swing.strike.side && swing.kind!=ITEM_FISTS) {
@@ -193,7 +206,7 @@ uint32_t fam_find_frame(const char *name) {
 }
 
 static uint32_t roomFlags, propFlags, actorFlags;
-static uint32_t drawnWeapon, drawnSecondary, drawnItem, drawnProp;
+static uint32_t drawnWeapon, drawnSecondary, drawnItem, drawnProp, drawnBody;
 static float drawnPosition[3];
 void __real_recomp_ls3df_10062030(void) {
     actorFlags = MEM32(MODEL+0xac);
@@ -204,6 +217,7 @@ void __real_recomp_ls3df_10062030(void) {
     drawnWeapon = MEM32(WEAPON+0xac);
     drawnSecondary = MEM32(SECONDARY+0xac);
     drawnItem = quest_held_model();
+    drawnBody = quest_body_visual();
     drawnProp = MEM32(PICKUP_PROP+0xac);
     memcpy(drawnPosition,hle_ptr(PICKUP_PROP+0x40),sizeof drawnPosition);
 }
@@ -250,9 +264,51 @@ static void armory_chair(void) {
     }
 }
 
+// Capture what the renderer sends to the IK solver, tested in body.c.
+static enum BodyGrip bodyGrip;
+static float bodyBase[16], palms[2][16];
+void pose_body(BodyPose *body, BodyMotion *motion, uint32_t player, const BodyInput *input) {
+    assert(player==PLAYER && motion==&bodyMotion);
+    body->skin=MEM32(player+0xab4);
+    bodyGrip=input->holding;
+    memcpy(bodyBase,input->base,sizeof bodyBase);
+    memset(palms,0,sizeof palms);
+    if (input->left) memcpy(palms[0],input->left,sizeof palms[0]);
+    if (input->right) memcpy(palms[1],input->right,sizeof palms[1]);
+}
+void restore_body(const BodyPose *body) { assert(body->skin==drawnBody); }
+const float *quest_select_wheel(const char *family, uint32_t node) { abort(); }
+void driver_grip(DriverGrip *grip, uint32_t player, const float actor[16],
+                 const float wheel[16], const float rim[16]) { abort(); }
+void restore_grip(const DriverGrip *grip) { assert(!grip->skin); }
+
+// Exercise the scene wrapper too. It used to skip walking_body entirely
+// while hiding the original actor and submitting the crate on its own.
+static void cargo_draw(const float actor[16], uint32_t expectedItem) {
+    const uint32_t scene=0x30000, skin=0x31000;
+    g_esp=0x4000;
+    MEM32(g_esp+8)=scene;
+    MEM32(scene+0x17c)=CAM;
+    MEM32(CAM+0x110)=3;
+    MEM32(PLAYER+0xab4)=skin;
+    memcpy(hle_ptr(MODEL+0x10),actor,16*sizeof(float));
+    memcpy(hle_ptr(PLAYER+0x30),actor+8,3*sizeof(float));
+    tracked=yaw_origin(identity,-bodyYaw);
+    __wrap_recomp_ls3df_10062030();
+    assert(drawnBody==(thirdPerson ? 0 : skin) && drawnItem==expectedItem);
+    assert(!!(actorFlags&0x08000000)==!thirdPerson);
+    assert(!quest_body_visual() && !quest_held_model());
+    MEM32(PLAYER+0xab4)=MEM32(CAM+0x110)=0;
+}
+
 static void port_cargo(void) {
-    const uint32_t handNode=0x1b000, crate=0x1c000, mesh=0x1d000;
+    const uint32_t handNode=0x1b000, crate=0x1c000, mesh=CARGO_MESH;
     const uint32_t slot=GAME+0x2ea0, list=0x1e000, dest=0x1e100, truck=0x1e400;
+    for (int i=0; i<2; ++i) {
+        views[i].pose=identity;
+        views[i].pose.position.x=i ? .032f : -.032f;
+        views[i].fov=(XrFovf){-.8f,.8f,.8f,-.8f};
+    }
     float actor[16], camera[16], original[16];
     fam_mat_identity(actor);
     fam_mat_identity(camera);
@@ -266,6 +322,7 @@ static void port_cargo(void) {
     MEM32(crate+0x120)=handNode;
     MEM32(crate+0xac)=MEM32(mesh+0xac)=0x121;
     MEM32(crate+0x124)=mesh;
+    MEM32(mesh+0x120)=crate;
     MEMF(crate+0xc8)=-.34f;
     MEMF(crate+0xcc)=.265f;
     MEMF(crate+0xd0)=-.047f;
@@ -279,11 +336,19 @@ static void port_cargo(void) {
     memcpy(neutral,hle_ptr(crate+0x10),sizeof neutral);
     restore_item(box);
     assert(!memcmp(hle_ptr(crate+0x10),original,sizeof original));
+    cargo_draw(actor,crate);
+    assert(bodyGrip==BODY_FREE); // Still draw while the mesh loads.
 
     // The game rotates both Tommy and the attached mesh with physical
     // yaw. Only walking and stick turning should move the rendered load.
+    MEM32(mesh+0x110)=1;
+    const float bounds[]={-.601235f,-.018406f,-.184190f,-.061235f,.521594f,.365983f};
+    memcpy(hle_ptr(mesh+0xb0),bounds,sizeof bounds);
+    hand=leftHand=identity;
+    leftHand.position.x=-.2f;
+    hand.position.x=.3f;
     const float turns[][2]={{1.2f,0},{-.6f,0},{.8f,.785398f},{-2.9f,-.3f}};
-    for (int n=0; n<4; ++n) {
+    for (unsigned n=0; n<SDL_arraysize(turns); ++n) {
         bodyYaw=turns[n][0];
         float stick=turns[n][1], walking[16], native[16], expected[16];
         memcpy(walking,actor,sizeof walking);
@@ -304,20 +369,53 @@ static void port_cargo(void) {
         for (int i=0; i<16; ++i)
             assert(fabsf(MEMF(crate+0x10+4*i)-expected[i])<.0001f);
         restore_item(box);
+
+        // Box02 has its own axes, scale and off-centre pivot.
+        float scale=n%2 ? .97f : 1.02f;
+        float *local=hle_ptr(mesh+0x50);
+        fam_mat_identity(local);
+        for (int i=0;i<12;i+=4) turn_player(local+i,.05f);
+        for (int i=0;i<12;++i) local[i]*=scale;
+        MEM32(mesh+0xac)|=0x60;
+        leftTracked=handTracked=n%2;
+        cargo_draw(walking,crate);
+        assert(bodyGrip==BODY_BOX);
+        const float *visual=hle_ptr(mesh+0x10);
+        float axes[12];
+        memcpy(axes,expected,sizeof axes);
+        for (int i=0;i<12;i+=4) turn_player(axes+i,.05f);
+        for (int i=0;i<12;++i) {
+            assert(fabsf(bodyBase[i]-expected[i])<.0001f);
+            for (int side=0;side<2;++side) assert(fabsf(palms[side][i]-axes[i])<.0001f);
+        }
+        for (int side=0;side<2;++side) {
+            float delta[3];
+            for (int i=0;i<3;++i) delta[i]=palms[side][12+i]-expected[12+i];
+            float x=scale*bounds[3*side]+(side ? .018f : -.018f);
+            assert(fabsf(dot3(delta,axes)-x)<.0001f);
+            assert(fabsf(dot3(delta,axes+4)-scale*.251594f)<.0001f);
+            assert(fabsf(dot3(delta,axes+8)-scale*bounds[2]+.051f)<.0001f);
+        }
+        for (int i=12;i<15;++i) assert(fabsf(visual[i]-expected[i])<.0001f);
+        assert(!(MEM32(mesh+0xac)&0x20));
         assert(!memcmp(hle_ptr(crate+0x10),native,sizeof native));
     }
     bodyYaw=0;
+    thirdPerson=1;
+    cargo_draw(actor,0); // The original actor hierarchy owns both in third person.
+    thirdPerson=0;
     MEM32(crate+0x120)=slot;
     assert(!carried_box(PLAYER)); // Reparented before the carry pointer clears.
+    leftTracked=handTracked=1;
+    cargo_draw(actor,0);
+    assert(bodyGrip==BODY_FREE);
+    assert(palms[0][12]==leftHand.position.x && palms[1][12]==hand.position.x);
+    leftTracked=handTracked=0;
+    hand=leftHand=identity;
     MEM32(PLAYER+0x56c)=MEM32(PLAYER+0x6f8)=0;
     assert(!carried_box(PLAYER));
 
     tracked=identity;
-    for (int i=0; i<2; ++i) {
-        views[i].pose=identity;
-        views[i].pose.position.x=i ? .032f : -.032f;
-        views[i].fov=(XrFovf){-.8f,.8f,.8f,-.8f};
-    }
     MEM32(GAME+0x29f0)=list;
     MEM32(GAME+0x29f4)=list+4;
     MEM32(slot+0x2c)=2011;

@@ -196,12 +196,14 @@ Tommy as he dips, pulls himself up and rocks back.
 In **Just for Relaxation — The Harbor**, back the truck up to the loading
 platform and wait for the foreman to leave. Face a Scorsese Import crate
 and press Y on the left controller. If several crates are within reach,
-select **Pick up box** with A. In first person the crate sits below eye
-level. You can look around freely while carrying it. The crate moves with
-Tommy and turns with the right stick. Follow the amber arrow into the
-truck bed, toward the cab for the first crate. When the arrow changes
-to a button, press it to put the crate down. Both VR views show your
-current **Interact** binding (Y by default).
+select **Pick up box** with A. In first person Tommy holds the crate
+below eye level with both hands. You can look around freely while carrying
+it. The crate moves with Tommy and turns with the right stick.
+
+Follow the amber arrow into the truck bed, toward the cab for the first
+crate. When the arrow changes to a button, press it to put the crate down.
+Tommy's hands then follow your controllers again in first person. Both
+VR views show your current **Interact** binding (Y by default).
 
 Inside the elevated train, use the left stick to walk and the right
 stick to turn. The view stays in first person until you get off.
@@ -390,8 +392,7 @@ Body sway leaves the camera and shot direction unchanged. The renderer
 submits the skin and weapon separately with scene lighting and depth.
 Tommy's shadow includes his head and follows the VR pose of his body
 and both hands. The renderer restores the original pose after each draw.
-The scope, box carrying, vehicles, trains and scripted camera views keep
-their own rendering.
+The scope, vehicles, trains and scripted camera views keep their own rendering.
 
 In third person, turn your head to aim a gun. The crosshair stays 10 m
 straight ahead of the headset. You can look up at a window or shoot to

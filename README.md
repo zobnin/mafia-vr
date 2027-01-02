@@ -6,6 +6,8 @@ and Quest 3. The game runs entirely on the headset.
 **You can play the game from start to finish in VR.** All gameplay mechanics
 work, including driving, shooting, melee combat and interacting with the world.
 
+<a href="https://buymeacoffee.com/zobnin"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy me a coffee" height="40"></a>
+
 ## Playing in VR
 
 - **On foot**, click the right stick to switch between first and third person.
